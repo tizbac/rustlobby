@@ -78,6 +78,7 @@ impl LobbyApp {
             state: JobState::Running,
             message: String::new(),
             cancel: cancel.clone(),
+            resource_key: None,
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
@@ -182,6 +183,7 @@ impl LobbyApp {
             state: JobState::Running,
             message: String::new(),
             cancel: cancel.clone(),
+            resource_key: None,
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
@@ -244,6 +246,7 @@ impl LobbyApp {
             state: JobState::Running,
             message: String::new(),
             cancel: cancel.clone(),
+            resource_key: None,
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
@@ -285,6 +288,275 @@ impl LobbyApp {
                         category == SearchCategory::SpringFilesEngine,
                     ))
                 }
+            })();
+            match res {
+                Ok((message, refresh_unitsync, refresh_engines)) => {
+                    let _ = tx.send(DownloadMsg::Finished {
+                        id,
+                        message,
+                        refresh_unitsync,
+                        refresh_engines,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(DownloadMsg::Failed { id, error: e });
+                }
+            }
+        });
+    }
+
+    pub fn map_is_installed(&self, map_name: &str) -> bool {
+        self.resolve_map_name(map_name).is_some()
+    }
+
+    pub fn game_is_installed(&self, mod_name: &str) -> bool {
+        let target = resource_norm(mod_name);
+        if target.is_empty() {
+            return true;
+        }
+        self.usync.games.iter().any(|g| {
+            [&g.name, &g.short_name, &g.archive]
+                .iter()
+                .any(|n| resource_norm(n) == target)
+        })
+    }
+
+    pub fn maybe_auto_download_battle_resources(&mut self) {
+        if !self.state.logged_in || !self.usync.loaded {
+            return;
+        }
+        let Some(info) = self.state.current_battle_info().cloned() else {
+            return;
+        };
+        if !self.map_is_installed(&info.map) {
+            let key = format!("map:{}", crate::app::map_key(&info.map));
+            if !self.auto_download_started.contains(&key)
+                && !self.resource_downloads_running.contains(&key)
+            {
+                self.start_map_download(info.map.clone(), true);
+            }
+        }
+        if !self.game_is_installed(&info.mod_name) {
+            let key = format!("game:{}", crate::app::map_key(&info.mod_name));
+            if !self.auto_download_started.contains(&key)
+                && !self.resource_downloads_running.contains(&key)
+            {
+                self.start_game_download(info.mod_name.clone(), true);
+            }
+        }
+    }
+
+    pub fn start_map_download(&mut self, map_name: String, auto: bool) {
+        let key = format!("map:{}", crate::app::map_key(&map_name));
+        if self.resource_downloads_running.contains(&key) {
+            self.show_toast(format!("Map '{map_name}' is already downloading"));
+            return;
+        }
+        self.resource_downloads_running.insert(key.clone());
+        self.auto_download_started.insert(key.clone());
+        let id = self.downloads.next_job_id;
+        self.downloads.next_job_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.downloads.jobs.push(DownloadJob {
+            id,
+            label: format!(
+                "{}: {}",
+                if auto {
+                    "Auto map download"
+                } else {
+                    "Map download"
+                },
+                map_name
+            ),
+            bytes: 0,
+            total: None,
+            state: JobState::Running,
+            message: String::new(),
+            cancel: cancel.clone(),
+            resource_key: Some(key),
+        });
+        let root = PathBuf::from(&self.downloads.root);
+        let tx = self.downloads.event_tx.clone();
+        self.state.log_console(format!(
+            "{}map download started: {}",
+            if auto { "auto " } else { "" },
+            map_name
+        ));
+        if auto {
+            self.show_toast(format!("Auto-downloading map: {map_name}"));
+        }
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(String, bool, bool), String> {
+                let results = search_springfiles(&map_name, Some("map"))?;
+                let chosen = pick_best_map_result(&map_name, &results).ok_or_else(|| {
+                    format!("No SpringFiles map found for '{map_name}'")
+                })?;
+                let _ = tx.send(DownloadMsg::Progress {
+                    id,
+                    bytes: 0,
+                    total: if chosen.size > 0 {
+                        Some(chosen.size)
+                    } else {
+                        None
+                    },
+                });
+                let path = download_springfiles_result(
+                    &chosen,
+                    &root,
+                    &mut |p| {
+                        let _ = tx.send(DownloadMsg::Progress {
+                            id,
+                            bytes: p.bytes,
+                            total: p.total,
+                        });
+                    },
+                    Some(&cancel),
+                )?;
+                Ok((
+                    format!("{} -> {}", chosen.filename, path.display()),
+                    true,
+                    false,
+                ))
+            })();
+            match res {
+                Ok((message, refresh_unitsync, refresh_engines)) => {
+                    let _ = tx.send(DownloadMsg::Finished {
+                        id,
+                        message,
+                        refresh_unitsync,
+                        refresh_engines,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(DownloadMsg::Failed { id, error: e });
+                }
+            }
+        });
+    }
+
+    pub fn start_game_download(&mut self, mod_name: String, auto: bool) {
+        let key = format!("game:{}", crate::app::map_key(&mod_name));
+        if self.resource_downloads_running.contains(&key) {
+            self.show_toast(format!("Game '{mod_name}' is already downloading"));
+            return;
+        }
+        self.resource_downloads_running.insert(key.clone());
+        self.auto_download_started.insert(key.clone());
+        let id = self.downloads.next_job_id;
+        self.downloads.next_job_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.downloads.jobs.push(DownloadJob {
+            id,
+            label: format!(
+                "{}: {}",
+                if auto {
+                    "Auto game download"
+                } else {
+                    "Game download"
+                },
+                mod_name
+            ),
+            bytes: 0,
+            total: None,
+            state: JobState::Running,
+            message: String::new(),
+            cancel: cancel.clone(),
+            resource_key: Some(key),
+        });
+        let root = PathBuf::from(&self.downloads.root);
+        let tx = self.downloads.event_tx.clone();
+        self.state.log_console(format!(
+            "{}game download started: {}",
+            if auto { "auto " } else { "" },
+            mod_name
+        ));
+        if auto {
+            self.show_toast(format!("Auto-downloading game: {mod_name}"));
+        }
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(String, bool, bool), String> {
+                let rapid_err;
+                match search_rapid(&root, &mod_name, false) {
+                    Ok(packages) => {
+                        if let Some(pkg) = pick_best_rapid_package(&mod_name, &packages) {
+                            match download_rapid_package(
+                                &root,
+                                &pkg,
+                                &mut |p| {
+                                    let _ = tx.send(DownloadMsg::Progress {
+                                        id,
+                                        bytes: p.bytes,
+                                        total: p.total,
+                                    });
+                                },
+                                Some(&cancel),
+                            ) {
+                                Ok(()) => {
+                                    let sdp = root
+                                        .join("packages")
+                                        .join(format!("{}.sdp", pkg.hash));
+                                    return Ok((
+                                        format!(
+                                            "{} (rapid {} -> {})",
+                                            pkg.name,
+                                            pkg.hash,
+                                            sdp.display()
+                                        ),
+                                        true,
+                                        false,
+                                    ));
+                                }
+                                Err(e) => {
+                                    rapid_err = format!("rapid download failed: {e}");
+                                }
+                            }
+                        } else {
+                            rapid_err = "no matching rapid package".into();
+                        }
+                    }
+                    Err(e) => rapid_err = format!("rapid search failed: {e}"),
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("download cancelled".into());
+                }
+                // Fallback: SpringFiles game category.
+                let results = search_springfiles(&mod_name, Some("game"))?;
+                let chosen = pick_best_game_result(&mod_name, &results).ok_or_else(|| {
+                    format!(
+                        "No game found (rapid: {rapid_err}; SpringFiles returned no match)"
+                    )
+                })?;
+                let _ = tx.send(DownloadMsg::Progress {
+                    id,
+                    bytes: 0,
+                    total: if chosen.size > 0 {
+                        Some(chosen.size)
+                    } else {
+                        None
+                    },
+                });
+                let path = download_springfiles_result(
+                    &chosen,
+                    &root,
+                    &mut |p| {
+                        let _ = tx.send(DownloadMsg::Progress {
+                            id,
+                            bytes: p.bytes,
+                            total: p.total,
+                        });
+                    },
+                    Some(&cancel),
+                )?;
+                Ok((
+                    format!(
+                        "{} -> {} (SpringFiles fallback; rapid: {})",
+                        chosen.filename,
+                        path.display(),
+                        rapid_err
+                    ),
+                    true,
+                    false,
+                ))
             })();
             match res {
                 Ok((message, refresh_unitsync, refresh_engines)) => {
@@ -589,4 +861,75 @@ impl IfEmpty for String {
             self.as_str()
         }
     }
+}
+
+fn resource_norm(s: &str) -> String {
+    let lower = s.trim().to_lowercase();
+    let lower = lower
+        .strip_suffix(".sd7")
+        .or_else(|| lower.strip_suffix(".sdz"))
+        .unwrap_or(&lower);
+    lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn pick_best_map_result<'a>(
+    map_name: &str,
+    results: &'a [SpringFilesResult],
+) -> Option<&'a SpringFilesResult> {
+    let target = resource_norm(map_name);
+    if target.is_empty() {
+        return results.first();
+    }
+    results
+        .iter()
+        .find(|r| {
+            resource_norm(&r.springname) == target
+                || resource_norm(&r.filename) == target
+                || resource_norm(&r.name) == target
+        })
+        .or_else(|| results.first())
+}
+
+fn pick_best_game_result<'a>(
+    mod_name: &str,
+    results: &'a [SpringFilesResult],
+) -> Option<&'a SpringFilesResult> {
+    let target = resource_norm(mod_name);
+    if target.is_empty() {
+        return results.first();
+    }
+    results
+        .iter()
+        .find(|r| {
+            resource_norm(&r.springname) == target
+                || resource_norm(&r.filename) == target
+                || resource_norm(&r.name) == target
+        })
+        .or_else(|| results.first())
+}
+
+fn pick_best_rapid_package(mod_name: &str, packages: &[RapidPackage]) -> Option<RapidPackage> {
+    let target = resource_norm(mod_name);
+    if target.is_empty() {
+        return None;
+    }
+    packages
+        .iter()
+        .find(|p| resource_norm(&p.name) == target)
+        .or_else(|| {
+            packages
+                .iter()
+                .find(|p| resource_norm(&p.short_name) == target)
+        })
+        .or_else(|| {
+            packages.iter().find(|p| {
+                let n = resource_norm(&p.name);
+                !n.is_empty() && (n.starts_with(&target) || target.starts_with(&n))
+            })
+        })
+        .cloned()
 }

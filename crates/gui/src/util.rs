@@ -495,3 +495,107 @@ pub fn draw_terrain_3d(
     );
     response
 }
+
+/// Placeholder shown in place of a map preview when the map is not installed.
+/// Draws a clickable download icon (arrow into a tray) and, for larger tiles,
+/// a short label. Returns true when clicked.
+pub fn draw_missing_map_prompt(ui: &mut egui::Ui, map_name: &str, size: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let hovered = resp.hovered();
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(18, 22, 30));
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(
+            if hovered { 1.5 } else { 1.0 },
+            if hovered {
+                Color32::from_rgb(255, 205, 110)
+            } else {
+                Color32::from_rgb(75, 86, 108)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let large = size >= 90.0;
+    let scale = (size / 150.0).clamp(0.42, 0.9);
+    let center = if large {
+        egui::pos2(rect.center().x, rect.top() + size * 0.42)
+    } else {
+        rect.center()
+    };
+    let icon_color = if hovered {
+        Color32::from_rgb(255, 210, 115)
+    } else {
+        Color32::from_rgb(235, 190, 105)
+    };
+    let stroke = egui::Stroke::new((2.2 * scale).max(1.4), icon_color);
+    // Down arrow shaft.
+    painter.line_segment(
+        [
+            egui::pos2(center.x, center.y - 13.0 * scale),
+            egui::pos2(center.x, center.y + 5.0 * scale),
+        ],
+        stroke,
+    );
+    // Arrow head.
+    painter.line_segment(
+        [
+            egui::pos2(center.x - 8.0 * scale, center.y - 2.0 * scale),
+            egui::pos2(center.x, center.y + 6.0 * scale),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(center.x + 8.0 * scale, center.y - 2.0 * scale),
+            egui::pos2(center.x, center.y + 6.0 * scale),
+        ],
+        stroke,
+    );
+    // Tray.
+    let tray_l = center.x - 13.0 * scale;
+    let tray_r = center.x + 13.0 * scale;
+    let tray_y = center.y + 12.0 * scale;
+    let tray_top = center.y + 6.0 * scale;
+    painter.line_segment(
+        [egui::pos2(tray_l, tray_top), egui::pos2(tray_l, tray_y)],
+        stroke,
+    );
+    painter.line_segment(
+        [egui::pos2(tray_l, tray_y), egui::pos2(tray_r, tray_y)],
+        stroke,
+    );
+    painter.line_segment(
+        [egui::pos2(tray_r, tray_y), egui::pos2(tray_r, tray_top)],
+        stroke,
+    );
+
+    if large {
+        let short_name: String = if map_name.chars().count() > 28 {
+            let mut s: String = map_name.chars().take(27).collect();
+            s.push_str("...");
+            s
+        } else {
+            map_name.to_string()
+        };
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + size * 0.68),
+            egui::Align2::CENTER_TOP,
+            "Download map",
+            egui::FontId::proportional((13.0 * scale + 2.0).clamp(11.0, 14.0)),
+            icon_color,
+        );
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + size * 0.79),
+            egui::Align2::CENTER_TOP,
+            short_name,
+            egui::FontId::proportional(10.0),
+            Color32::from_rgb(160, 175, 200),
+        );
+    }
+    let resp = resp.on_hover_text(format!(
+        "Map '{map_name}' is not installed. Click to download it."
+    ));
+    resp.clicked()
+}

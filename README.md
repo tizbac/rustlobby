@@ -30,7 +30,9 @@ self-contained, swappable protocol crate.
   - Battle room: 4-tab map preview (Map with start-box overlay, Heightmap, Metalmap, 3D heightfield rendered from heightmap geometry + minimap texture with rotate/zoom), host can drag on the Map tab to draw start boxes; player table (team, ally, color palette, ready, play/spectate, handicap), bot add/remove/update, script tags/mod settings, start rectangles, host lock/map change, map-picking from UnitSync
   - Host controls: kick, ring, force team/ally/color, force spectator, handicap
   - Game launch from the Battle Room: writes `<spring-root>/script.txt` (players, teams, bots, start rects, restrictions, map/mod options, side names from UnitSync) and spawns the engine **detached** from the lobby (`setsid()` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows, stdio redirected to `rustlobby-spring.log`) so closing or crashing the lobby does not kill the running game. The lobby reports `MYSTATUS` ingame/back automatically.
-  - Resource status in battle room (map/game/engine installed or missing) with buttons to search/download missing resources
+  - Resource status in battle room (map/game/engine installed or missing) with direct download buttons
+  - Missing map previews show a clickable download icon in the battle list, battle detail, host dialog and battle room (preview is shown when installed)
+  - Joining a battle automatically downloads a missing map and game/mod (SpringFiles map search; Rapid with SpringFiles fallback for games)
 - **Isolated UnitSync**
   - `libunitsync.so` is **never loaded into the lobby process**
   - The lobby spawns a separate worker process (`rustlobby --unitsync-worker`, or `RUSTLOBBY_UNITSYNC_WORKER`) and talks JSON-lines over stdin/stdout

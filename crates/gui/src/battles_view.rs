@@ -129,6 +129,7 @@ impl LobbyApp {
         let filter = self.battle_list.filter.to_lowercase();
         let mut join_action: Option<i32> = None;
         let mut select_action: Option<i32> = None;
+        let mut download_map_action: Option<String> = None;
 
         // Request map previews for visible battles and the selected detail.
         for b in &battles {
@@ -218,6 +219,7 @@ impl LobbyApp {
                         }
                         let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
                         let preview_failed = self.map_preview_failed_for(&b.map);
+                        let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
                         let selected = self.battle_list.selected_battle == Some(b.id);
                         let is_mine = self
                             .state
@@ -241,43 +243,52 @@ impl LobbyApp {
                                 ui.horizontal(|ui| {
                                     // Map preview thumbnail
                                     table_cell(ui, C_PREVIEW, ROW_H, cell_layout, |ui| {
-                                        let (rect, resp) = ui.allocate_exact_size(
-                                            egui::vec2(40.0, 40.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let painter = ui.painter_at(rect);
-                                        painter.rect_filled(
-                                            rect,
-                                            3.0,
-                                            Color32::from_rgb(12, 16, 24),
-                                        );
-                                        if let Some(tex) = &preview_tex {
-                                            painter.image(
-                                                tex.id(),
-                                                rect,
-                                                egui::Rect::from_min_max(
-                                                    egui::pos2(0.0, 0.0),
-                                                    egui::pos2(1.0, 1.0),
-                                                ),
-                                                Color32::WHITE,
-                                            );
+                                        if map_missing && preview_tex.is_none() {
+                                            if crate::util::draw_missing_map_prompt(
+                                                ui, &b.map, 40.0,
+                                            ) {
+                                                download_map_action = Some(b.map.clone());
+                                            }
                                         } else {
-                                            painter.text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                if preview_failed {
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                egui::vec2(40.0, 40.0),
+                                                egui::Sense::click(),
+                                            );
+                                            let painter = ui.painter_at(rect);
+                                            painter.rect_filled(
+                                                rect,
+                                                3.0,
+                                                Color32::from_rgb(12, 16, 24),
+                                            );
+                                            if let Some(tex) = &preview_tex {
+                                                painter.image(
+                                                    tex.id(),
+                                                    rect,
+                                                    egui::Rect::from_min_max(
+                                                        egui::pos2(0.0, 0.0),
+                                                        egui::pos2(1.0, 1.0),
+                                                    ),
+                                                    Color32::WHITE,
+                                                );
+                                            } else {
+                                                let text = if preview_failed {
                                                     "no map"
                                                 } else if self.usync.loaded {
                                                     "loading"
                                                 } else {
                                                     "no sync"
-                                                },
-                                                egui::FontId::proportional(8.0),
-                                                Color32::from_rgb(110, 125, 150),
-                                            );
-                                        }
-                                        if resp.clicked() {
-                                            select_action = Some(b.id);
+                                                };
+                                                painter.text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    text,
+                                                    egui::FontId::proportional(8.0),
+                                                    Color32::from_rgb(110, 125, 150),
+                                                );
+                                            }
+                                            if resp.clicked() {
+                                                select_action = Some(b.id);
+                                            }
                                         }
                                     });
 
@@ -383,6 +394,9 @@ impl LobbyApp {
         if let Some(id) = select_action {
             self.battle_list.selected_battle = Some(id);
         }
+        if let Some(map) = download_map_action {
+            self.start_map_download(map, false);
+        }
         if let Some(id) = join_action {
             self.try_join_battle(id);
         }
@@ -391,20 +405,28 @@ impl LobbyApp {
             if let Some(b) = self.state.battles.get(&id).cloned() {
                 self.request_map_preview(&b.map);
                 let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
+                let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
                 ui.separator();
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(22, 27, 37))
                     .inner_margin(10.0)
                     .corner_radius(6.0)
                     .show(ui, |ui| {
+                        let mut download_clicked = false;
                         ui.horizontal_top(|ui| {
-                            crate::util::draw_map_preview(
-                                ui,
-                                preview_tex.as_ref(),
-                                &b.map,
-                                180.0,
-                                None,
-                            );
+                            if map_missing {
+                                download_clicked = crate::util::draw_missing_map_prompt(
+                                    ui, &b.map, 180.0,
+                                );
+                            } else {
+                                crate::util::draw_map_preview(
+                                    ui,
+                                    preview_tex.as_ref(),
+                                    &b.map,
+                                    180.0,
+                                    None,
+                                );
+                            }
                             ui.add_space(10.0);
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
@@ -470,11 +492,14 @@ impl LobbyApp {
                                     );
                                 }
                                 ui.add_space(4.0);
-                                if !in_battle && ui.button("Join this battle").clicked() {
+                                if ui.button("Join this battle").clicked() && !in_battle {
                                     self.try_join_battle(b.id);
                                 }
                             });
                         });
+                        if download_clicked {
+                            self.start_map_download(b.map.clone(), false);
+                        }
                     });
             }
         }
@@ -515,10 +540,14 @@ impl LobbyApp {
         let mut load_path: Option<String> = None;
         let mut lookup_map: Option<String> = None;
         let mut lookup_game: Option<String> = None;
+        let mut download_host_map: Option<String> = None;
         if form.open && !form.map_name.trim().is_empty() {
             self.request_map_preview(&form.map_name);
         }
         let host_preview_tex = self.map_preview(&form.map_name).map(|p| p.texture.clone());
+        let host_map_missing = !form.map_name.trim().is_empty()
+            && self.usync.loaded
+            && !self.map_is_installed(&form.map_name);
         let maps = &self.usync.maps;
         let games = &self.usync.games;
         let engines = &self.usync.engines;
@@ -630,13 +659,19 @@ impl LobbyApp {
 
                 ui.separator();
                 ui.horizontal_top(|ui| {
-                    crate::util::draw_map_preview(
-                        ui,
-                        host_preview_tex.as_ref(),
-                        &form.map_name,
-                        150.0,
-                        None,
-                    );
+                    if host_map_missing && host_preview_tex.is_none() {
+                        if crate::util::draw_missing_map_prompt(ui, &form.map_name, 150.0) {
+                            download_host_map = Some(form.map_name.trim().to_string());
+                        }
+                    } else {
+                        crate::util::draw_map_preview(
+                            ui,
+                            host_preview_tex.as_ref(),
+                            &form.map_name,
+                            150.0,
+                            None,
+                        );
+                    }
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Map preview").strong());
@@ -812,6 +847,9 @@ impl LobbyApp {
 
         if cancel_clicked {
             open = false;
+        }
+        if let Some(name) = download_host_map {
+            self.start_map_download(name, false);
         }
         if let Some(name) = lookup_map {
             if form.open && !cancel_clicked {

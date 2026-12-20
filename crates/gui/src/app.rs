@@ -130,6 +130,7 @@ pub struct DownloadJob {
     pub state: JobState,
     pub message: String,
     pub cancel: Arc<AtomicBool>,
+    pub resource_key: Option<String>,
 }
 
 pub struct DownloadsUi {
@@ -409,6 +410,8 @@ pub struct LobbyApp {
     pub map_layers_pending: VecDeque<(String, String)>,
     pub map_layers_failed: HashSet<(String, String)>,
     pub map_height_raw: HashMap<String, HeightmapRaw>,
+    pub auto_download_started: HashSet<String>,
+    pub resource_downloads_running: HashSet<String>,
 }
 
 impl LobbyApp {
@@ -491,6 +494,8 @@ impl LobbyApp {
             map_layers_pending: VecDeque::new(),
             map_layers_failed: HashSet::new(),
             map_height_raw: HashMap::new(),
+            auto_download_started: HashSet::new(),
+            resource_downloads_running: HashSet::new(),
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -988,12 +993,17 @@ impl LobbyApp {
                 refresh_unitsync,
                 refresh_engines,
             } => {
+                let mut finished_key = None;
                 if let Some(job) = self.downloads.jobs.iter_mut().find(|j| j.id == id) {
                     job.state = JobState::Done;
                     job.message = message.clone();
                     if let Some(total) = job.total {
                         job.bytes = total;
                     }
+                    finished_key = job.resource_key.clone();
+                }
+                if let Some(key) = finished_key {
+                    self.resource_downloads_running.remove(&key);
                 }
                 self.state.log_console(format!("download finished: {message}"));
                 self.show_toast(format!("Downloaded: {message}"));
@@ -1006,9 +1016,14 @@ impl LobbyApp {
                 }
             }
             DownloadMsg::Failed { id, error } => {
+                let mut failed_key = None;
                 if let Some(job) = self.downloads.jobs.iter_mut().find(|j| j.id == id) {
                     job.state = JobState::Failed;
                     job.message = error.clone();
+                    failed_key = job.resource_key.clone();
+                }
+                if let Some(key) = failed_key {
+                    self.resource_downloads_running.remove(&key);
                 }
                 self.state.log_console(format!("download failed: {error}"));
                 self.show_toast(format!("Download failed: {error}"));
@@ -1157,6 +1172,10 @@ impl LobbyApp {
             self.battle_sides.clear();
             self.battle_sides_game = None;
         }
+
+        // Auto-download missing map/game for the battle we are currently in
+        // (SkyLobby-style resource sync, using our built-in SpringFiles/Rapid downloader).
+        self.maybe_auto_download_battle_resources();
 
         // Detached game process exit notifications.
         while let Ok(ev) = self.game_event_rx.try_recv() {

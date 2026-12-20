@@ -137,6 +137,8 @@ impl LobbyApp {
             || self.usync.engines.iter().any(|e| e.version == info.version);
         let mut find_map = false;
         let mut find_game = false;
+        let mut direct_map_dl = false;
+        let mut direct_game_dl = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Resources:").strong());
             if !self.usync.loaded {
@@ -151,7 +153,7 @@ impl LobbyApp {
                         }),
                 );
                 if !map_installed && ui.small_button("Download map").clicked() {
-                    find_map = true;
+                    direct_map_dl = true;
                 }
                 ui.label(
                     RichText::new(if game_installed { "game OK" } else { "game missing" })
@@ -162,7 +164,7 @@ impl LobbyApp {
                         }),
                 );
                 if !game_installed && ui.small_button("Download game").clicked() {
-                    find_game = true;
+                    direct_game_dl = true;
                 }
                 ui.label(
                     RichText::new(if engine_installed {
@@ -186,6 +188,12 @@ impl LobbyApp {
                 }
             }
         });
+        if direct_map_dl {
+            self.start_map_download(info.map.clone(), false);
+        }
+        if direct_game_dl {
+            self.start_game_download(info.mod_name.clone(), false);
+        }
         if find_map {
             self.downloads.search.query = info.map.clone();
             self.downloads.search.category = crate::app::SearchCategory::SpringFilesMap;
@@ -278,6 +286,10 @@ impl LobbyApp {
             .map_layer_texture(&info.map, "metal")
             .map(|t| t.clone());
         let height_raw = self.map_height_raw(&info.map).cloned();
+        let battle_map_missing = self.usync.loaded
+            && !self.map_is_installed(&info.map)
+            && minimap_tex.is_none();
+        let mut battle_map_dl = false;
         let mut new_preview_tab: Option<MapPreviewTab> = None;
         let mut startrect_cmd: Option<ClientCommand> = None;
         let mut remove_rect_ally: Option<u8> = None;
@@ -307,13 +319,23 @@ impl LobbyApp {
                     ui.add_space(4.0);
                     match self.battle_room.preview_tab {
                         MapPreviewTab::Map => {
-                            let resp = crate::util::draw_map_preview(
-                                ui,
-                                minimap_tex.as_ref(),
-                                &info.map,
-                                160.0,
-                                Some(&cb.start_rects),
-                            );
+                            let resp = if battle_map_missing {
+                                if crate::util::draw_missing_map_prompt(
+                                    ui, &info.map, 160.0,
+                                ) {
+                                    battle_map_dl = true;
+                                }
+                                None
+                            } else {
+                                Some(crate::util::draw_map_preview(
+                                    ui,
+                                    minimap_tex.as_ref(),
+                                    &info.map,
+                                    160.0,
+                                    Some(&cb.start_rects),
+                                ))
+                            };
+                            if let Some(resp) = resp {
                             if cb.am_host {
                                 let rect = resp.rect;
                                 let norm = |p: egui::Pos2| {
@@ -391,15 +413,22 @@ impl LobbyApp {
                                     }
                                 }
                             }
+                            }
                         }
                         MapPreviewTab::Height => {
-                            crate::util::draw_map_preview(
-                                ui,
-                                height_tex.as_ref(),
-                                &info.map,
-                                160.0,
-                                None,
-                            );
+                            if battle_map_missing {
+                                if crate::util::draw_missing_map_prompt(ui, &info.map, 160.0) {
+                                    battle_map_dl = true;
+                                }
+                            } else {
+                                crate::util::draw_map_preview(
+                                    ui,
+                                    height_tex.as_ref(),
+                                    &info.map,
+                                    160.0,
+                                    None,
+                                );
+                            }
                             ui.label(
                                 RichText::new("Heightmap (min..max normalized to grayscale)")
                                     .size(10.0)
@@ -407,13 +436,19 @@ impl LobbyApp {
                             );
                         }
                         MapPreviewTab::Metal => {
-                            crate::util::draw_map_preview(
-                                ui,
-                                metal_tex.as_ref(),
-                                &info.map,
-                                160.0,
-                                None,
-                            );
+                            if battle_map_missing {
+                                if crate::util::draw_missing_map_prompt(ui, &info.map, 160.0) {
+                                    battle_map_dl = true;
+                                }
+                            } else {
+                                crate::util::draw_map_preview(
+                                    ui,
+                                    metal_tex.as_ref(),
+                                    &info.map,
+                                    160.0,
+                                    None,
+                                );
+                            }
                             ui.label(
                                 RichText::new("Metalmap (warm = more metal)")
                                     .size(10.0)
@@ -421,16 +456,22 @@ impl LobbyApp {
                             );
                         }
                         MapPreviewTab::Preview3D => {
-                            crate::util::draw_terrain_3d(
-                                ui,
-                                minimap_tex.as_ref(),
-                                height_raw.as_ref(),
-                                &info.map,
-                                160.0,
-                                &mut self.battle_room.terrain_yaw,
-                                &mut self.battle_room.terrain_pitch,
-                                &mut self.battle_room.terrain_zoom,
-                            );
+                            if battle_map_missing {
+                                if crate::util::draw_missing_map_prompt(ui, &info.map, 160.0) {
+                                    battle_map_dl = true;
+                                }
+                            } else {
+                                crate::util::draw_terrain_3d(
+                                    ui,
+                                    minimap_tex.as_ref(),
+                                    height_raw.as_ref(),
+                                    &info.map,
+                                    160.0,
+                                    &mut self.battle_room.terrain_yaw,
+                                    &mut self.battle_room.terrain_pitch,
+                                    &mut self.battle_room.terrain_zoom,
+                                );
+                            }
                             ui.label(
                                 RichText::new(
                                     "3D preview: heightmap geometry + minimap texture; drag to rotate, wheel to zoom",
@@ -535,6 +576,9 @@ impl LobbyApp {
         }
         if let Some(ally) = remove_rect_ally {
             cmds.push(ClientCommand::RemoveStartRect { ally });
+        }
+        if battle_map_dl {
+            self.start_map_download(info.map.clone(), false);
         }
         if let Some(cmd) = startrect_cmd {
             cmds.push(cmd);

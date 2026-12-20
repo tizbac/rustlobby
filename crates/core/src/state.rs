@@ -1508,12 +1508,23 @@ impl LobbyState {
 fn random_hex_string(len_bytes: usize) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
-    let mut x = std::time::SystemTime::now()
+    #[cfg(not(target_arch = "wasm32"))]
+    let time_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
+        .unwrap_or(0);
+    #[cfg(target_arch = "wasm32")]
+    let time_nanos = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    #[cfg(not(target_arch = "wasm32"))]
+    let process_id = std::process::id() as u64;
+    #[cfg(target_arch = "wasm32")]
+    let process_id = 0u64;
+    let mut x = time_nanos
         ^ COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
-        ^ (std::process::id() as u64).rotate_left(17);
+        ^ process_id.rotate_left(17);
     let mut out = String::new();
     for _ in 0..len_bytes {
         x ^= x << 13;

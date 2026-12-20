@@ -83,6 +83,11 @@ pub struct MapLayer {
     pub min_height: f32,
     #[serde(default)]
     pub max_height: f32,
+    /// Map world dimensions in Spring height units (width/height layer metadata).
+    #[serde(default)]
+    pub map_width: u32,
+    #[serde(default)]
+    pub map_height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -200,8 +205,8 @@ pub struct UnitsyncClient {
 #[derive(Debug)]
 enum ManagerMsg {
     Request(WorkerOp),
-    Line(String),
-    Exited(String),
+    Line { generation: u64, line: String },
+    Exited { generation: u64, reason: String },
     Shutdown { ack: Sender<()> },
 }
 
@@ -368,8 +373,12 @@ impl UnitsyncClient {
 
 struct ManagerState {
     worker: Option<WorkerProcess>,
+    /// Monotonic worker process generation. Events from a replaced/killed
+    /// worker carry an older generation and are ignored.
+    generation: u64,
     pending: HashMap<u64, WorkerOp>,
     next_id: u64,
+    /// Last requested/loaded library path (kept across crashes for recovery).
     last_load: Option<String>,
     loaded_in_worker: bool,
     restoring: bool,
@@ -381,6 +390,7 @@ struct ManagerState {
 fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<UnitsyncEvent>) {
     let mut st = ManagerState {
         worker: None,
+        generation: 0,
         pending: HashMap::new(),
         next_id: 1,
         last_load: None,
@@ -404,6 +414,13 @@ fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<Un
                 let _ = ack.send(());
                 break;
             }
+            ManagerMsg::Request(WorkerOp::Load { path }) => {
+                // Switching engines always gets a brand-new worker process.
+                // Unloading one libunitsync and dlopening another in the same
+                // process can segfault (shared global state in different
+                // engine builds), while a fresh process is fully isolated.
+                start_explicit_load(&tx, &mut st, path, &evt);
+            }
             ManagerMsg::Request(op) => {
                 if st.worker.is_none() {
                     if let Err(e) = spawn_worker(&tx, &mut st) {
@@ -415,28 +432,24 @@ fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<Un
                         continue;
                     }
                 }
-                // If we have a previously loaded library and need to restore it,
-                // queue requests behind the internal reload.
-                let needs_restore = st.restoring
-                    || (st.last_load.is_some() && !st.loaded_in_worker);
-                if needs_restore {
-                    if matches!(op, WorkerOp::Load { .. }) {
-                        // An explicit load supersedes a pending restore.
-                        st.deferred.clear();
-                        st.restoring = false;
-                        st.last_load = None;
-                        send_op(&mut st, op, &evt);
-                    } else {
-                        st.deferred.push_back(op);
-                        if !st.restoring {
-                            start_restore(&mut st, &evt);
-                        }
-                    }
+                let load_in_flight = st
+                    .pending
+                    .values()
+                    .any(|op| matches!(op, WorkerOp::Load { .. }));
+                // Queue requests behind an in-progress load or crash restore.
+                if st.restoring || load_in_flight {
+                    st.deferred.push_back(op);
+                } else if st.last_load.is_some() && !st.loaded_in_worker {
+                    st.deferred.push_back(op);
+                    start_restore(&mut st, &evt);
                 } else {
                     send_op(&mut st, op, &evt);
                 }
             }
-            ManagerMsg::Line(line) => {
+            ManagerMsg::Line { generation, line } => {
+                if generation != st.generation {
+                    continue;
+                }
                 let line = line.trim_end_matches('\r');
                 if line.is_empty() {
                     continue;
@@ -451,51 +464,13 @@ fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<Un
                     }
                 }
             }
-            ManagerMsg::Exited(reason) => {
-                if let Some(mut w) = st.worker.take() {
-                    let _ = w.child.wait();
+            ManagerMsg::Exited { generation, reason } => {
+                if generation != st.generation {
+                    // Exit of a worker we intentionally replaced during an
+                    // engine switch; ignore its delayed EOF message.
+                    continue;
                 }
-                st.loaded_in_worker = false;
-                st.restoring = false;
-                st.pending.clear();
-                let stderr = st
-                    .stderr_tail
-                    .lock()
-                    .map(|s| s.clone())
-                    .unwrap_or_default();
-                let detail = if stderr.trim().is_empty() {
-                    reason.clone()
-                } else {
-                    format!("{reason}; worker stderr: {}", stderr.trim())
-                };
-                let _ = evt.send(UnitsyncEvent::Crashed(detail));
-
-                if let Some(path) = st.last_load.clone() {
-                    if st.crash_retries < 1 {
-                        st.crash_retries += 1;
-                        if let Err(e) = spawn_worker(&tx, &mut st) {
-                            let _ = evt.send(UnitsyncEvent::Crashed(format!(
-                                "failed to restart worker after crash: {e}"
-                            )));
-                            continue;
-                        }
-                        // Re-issue the load internally.
-                        let id = st.next_id;
-                        st.next_id += 1;
-                        let op = WorkerOp::Load { path };
-                        st.pending.insert(id, op.clone());
-                        st.restoring = true;
-                        if let Err(e) = write_request(&mut st, id, &op) {
-                            let _ = evt.send(UnitsyncEvent::Crashed(format!(
-                                "failed to reload unitsync after crash: {e}"
-                            )));
-                        }
-                    } else {
-                        let _ = evt.send(UnitsyncEvent::Crashed(
-                            "unitsync crashed again; automatic reload disabled until you reload manually".into(),
-                        ));
-                    }
-                }
+                handle_worker_exit(&tx, &mut st, &reason, &evt);
             }
         }
     }
@@ -507,6 +482,12 @@ fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<Un
 }
 
 fn spawn_worker(tx: &Sender<ManagerMsg>, st: &mut ManagerState) -> anyhow::Result<()> {
+    // Kill and reap any previous worker before starting a replacement.
+    if let Some(mut old) = st.worker.take() {
+        old.kill();
+    }
+    st.generation = st.generation.wrapping_add(1);
+    let generation = st.generation;
     let mut cmd = worker_command();
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -538,22 +519,33 @@ fn spawn_worker(tx: &Sender<ManagerMsg>, st: &mut ManagerState) -> anyhow::Resul
             for line in reader.lines() {
                 match line {
                     Ok(l) => {
-                        if line_tx.send(ManagerMsg::Line(l)).is_err() {
+                        if line_tx
+                            .send(ManagerMsg::Line {
+                                generation,
+                                line: l,
+                            })
+                            .is_err()
+                        {
                             return;
                         }
                     }
                     Err(e) => {
-                        let _ = line_tx.send(ManagerMsg::Exited(format!(
-                            "unitsync worker stdout error: {e}"
-                        )));
+                        let _ = line_tx.send(ManagerMsg::Exited {
+                            generation,
+                            reason: format!("unitsync worker stdout error: {e}"),
+                        });
                         return;
                     }
                 }
             }
-            let _ = line_tx.send(ManagerMsg::Exited("unitsync worker exited".into()));
+            let _ = line_tx.send(ManagerMsg::Exited {
+                generation,
+                reason: "unitsync worker exited".into(),
+            });
         })?;
 
-    let stderr_tail = st.stderr_tail.clone();
+    let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+    st.stderr_tail = stderr_tail.clone();
     thread::Builder::new()
         .name("unitsync-stderr".into())
         .spawn(move || {
@@ -577,6 +569,128 @@ fn spawn_worker(tx: &Sender<ManagerMsg>, st: &mut ManagerState) -> anyhow::Resul
     Ok(())
 }
 
+fn start_explicit_load(
+    tx: &Sender<ManagerMsg>,
+    st: &mut ManagerState,
+    path: String,
+    evt: &Sender<UnitsyncEvent>,
+) {
+    // A new explicit load supersedes any pending state from the previous
+    // engine/worker.
+    fail_deferred(st, evt, "unitsync load superseded");
+    st.deferred.clear();
+    st.restoring = false;
+    st.loaded_in_worker = false;
+    st.crash_retries = 0;
+    st.pending.clear();
+    st.last_load = Some(path.clone());
+    if let Err(e) = spawn_worker(tx, st) {
+        st.last_load = None;
+        let _ = evt.send(UnitsyncEvent::LoadFailed(format!(
+            "failed to start unitsync worker: {e}"
+        )));
+        return;
+    }
+    let id = st.next_id;
+    st.next_id += 1;
+    let op = WorkerOp::Load { path };
+    st.pending.insert(id, op.clone());
+    if let Err(e) = write_request(st, id, &op) {
+        st.pending.remove(&id);
+        st.last_load = None;
+        st.loaded_in_worker = false;
+        st.restoring = false;
+        if let Some(mut w) = st.worker.take() {
+            w.kill();
+        }
+        fail_deferred(st, evt, "unitsync not loaded");
+        let _ = evt.send(UnitsyncEvent::LoadFailed(format!(
+            "failed to send load request to unitsync worker: {e}"
+        )));
+    }
+}
+
+fn handle_worker_exit(
+    tx: &Sender<ManagerMsg>,
+    st: &mut ManagerState,
+    reason: &str,
+    evt: &Sender<UnitsyncEvent>,
+) {
+    if let Some(mut w) = st.worker.take() {
+        let _ = w.child.wait();
+    }
+    let was_loaded = st.loaded_in_worker;
+    let had_pending_load = st
+        .pending
+        .values()
+        .any(|op| matches!(op, WorkerOp::Load { .. }));
+    st.loaded_in_worker = false;
+    st.restoring = false;
+    st.pending.clear();
+    let stderr = st
+        .stderr_tail
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let detail = if stderr.trim().is_empty() {
+        reason.to_string()
+    } else {
+        format!("{reason}; worker stderr: {}", stderr.trim())
+    };
+    let Some(path) = st.last_load.clone() else {
+        fail_deferred(st, evt, "unitsync worker exited");
+        let _ = evt.send(UnitsyncEvent::Crashed(detail));
+        return;
+    };
+
+    if st.crash_retries < 1 {
+        st.crash_retries += 1;
+        // Once a library was loaded, report the crash; the internal reload
+        // below restores it. During an engine switch, retry quietly first so
+        // a transient failure does not look like the switch was abandoned.
+        if was_loaded {
+            let _ = evt.send(UnitsyncEvent::Crashed(detail.clone()));
+        }
+        if let Err(e) = spawn_worker(tx, st) {
+            st.last_load = None;
+            st.crash_retries = 0;
+            fail_deferred(st, evt, "unitsync not loaded");
+            let _ = evt.send(UnitsyncEvent::LoadFailed(format!(
+                "failed to restart unitsync worker: {e}"
+            )));
+            return;
+        }
+        let id = st.next_id;
+        st.next_id += 1;
+        let op = WorkerOp::Load { path: path.clone() };
+        st.pending.insert(id, op.clone());
+        st.restoring = true;
+        if let Err(e) = write_request(st, id, &op) {
+            st.restoring = false;
+            st.pending.remove(&id);
+            st.last_load = None;
+            st.crash_retries = 0;
+            if let Some(mut w) = st.worker.take() {
+                w.kill();
+            }
+            fail_deferred(st, evt, "unitsync not loaded");
+            let _ = evt.send(UnitsyncEvent::LoadFailed(format!(
+                "failed to reload unitsync after crash: {e}"
+            )));
+        }
+    } else {
+        st.last_load = None;
+        st.crash_retries = 0;
+        fail_deferred(st, evt, "unitsync not loaded");
+        let msg = if was_loaded && !had_pending_load {
+            format!("unitsync crashed repeatedly while loading {path}: {detail}")
+        } else {
+            format!("unitsync crashed while loading {path}: {detail}")
+        };
+        let _ = evt.send(UnitsyncEvent::LoadFailed(msg));
+    }
+}
+
 fn start_restore(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>) {
     let Some(path) = st.last_load.clone() else {
         return;
@@ -597,11 +711,6 @@ fn start_restore(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>) {
 }
 
 fn send_op(st: &mut ManagerState, op: WorkerOp, evt: &Sender<UnitsyncEvent>) {
-    if let WorkerOp::Load { .. } = op {
-        st.last_load = None;
-        st.loaded_in_worker = false;
-        st.crash_retries = 0;
-    }
     let id = st.next_id;
     st.next_id += 1;
     st.pending.insert(id, op.clone());

@@ -686,7 +686,30 @@ pub fn draw_terrain_3d(
     let (cp, sp) = ((*pitch).cos(), (*pitch).sin());
     let scale = size * 0.40 * *zoom;
     let center = rect.center() + egui::vec2(0.0, size * 0.04);
-    let height_scale = 0.62;
+    // Use the real vertical world scale relative to the map's world width
+    // instead of a fixed exaggeration, so flat maps look flat and tall maps
+    // keep realistic proportions. Heightmap samples map linearly across
+    // [min_height, max_height]; normalize to the sampled extent so the peak
+    // uses the full geometry range.
+    let world_span = if hm.map_width > 0 && hm.map_height > 0 {
+        hm.map_width.max(hm.map_height) as f32
+    } else {
+        // Fallback when map info is unavailable: heightmap samples are 8
+        // world units apart (matching UnitSync's width calculation).
+        (hw.max(hh).saturating_sub(1) as f32 * 8.0).max(1.0)
+    };
+    let declared_span = if hm.max_height > hm.min_height {
+        hm.max_height - hm.min_height
+    } else {
+        0.0
+    };
+    let sampled_world_span = (range / (u16::MAX as f32)) * declared_span;
+    let height_scale = if declared_span > 0.0 {
+        // Full preview width is 2.0 normalized units.
+        (2.0 * sampled_world_span / world_span).clamp(0.02, 1.6)
+    } else {
+        0.2
+    };
     let ln = (-0.45f32 * -0.45 + 0.78 * 0.78 + 0.43 * 0.43).sqrt();
     let light = (-0.45 / ln, 0.78 / ln, 0.43 / ln);
     // Spring's water plane is hard-coded at world height 0. Only maps whose
@@ -731,7 +754,7 @@ pub fn draw_terrain_3d(
             let x = (u * 2.0 - 1.0) * half_w;
             let z = (v * 2.0 - 1.0) * half_h;
             xzs.push((x, z));
-            let (pos, z2) = project(x, z, hn * height_scale);
+            let (pos, z2) = project(x, z, (hn - 0.5) * height_scale);
             grid.push((pos, z2, egui::pos2(u, v)));
         }
     }
@@ -804,7 +827,7 @@ pub fn draw_terrain_3d(
     }
     painter.add(egui::Shape::mesh(mesh));
     if let Some(water_n) = water_level {
-        let wy = water_n * height_scale;
+        let wy = (water_n - 0.5) * height_scale;
         let water_color = Color32::from_rgba_unmultiplied(48, 132, 205, 86);
         let width = n + 1;
         let idx = |i: usize, j: usize| j * width + i;

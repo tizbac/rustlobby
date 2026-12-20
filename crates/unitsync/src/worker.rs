@@ -467,7 +467,12 @@ impl UnitSyncLib {
         let mut raw16_b64 = None;
         let mut min_height = 0.0f32;
         let mut max_height = 0.0f32;
+        let (mut map_width, mut map_height) = (0u32, 0u32);
         if kind == "height" {
+            if let Ok(info) = self.map_info(name) {
+                map_width = info.width.max(0) as u32;
+                map_height = info.height.max(0) as u32;
+            }
             let mut buf = vec![0u8; count * 2];
             let read = unsafe {
                 map_fn(cname.as_ptr(), layer_cstr.as_ptr(), buf.as_mut_ptr(), 2)
@@ -531,6 +536,8 @@ impl UnitSyncLib {
             raw16_b64,
             min_height,
             max_height,
+            map_width,
+            map_height,
         })
     }
 

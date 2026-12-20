@@ -476,6 +476,9 @@ pub struct HeightmapRaw {
     pub values: Vec<u16>,
     pub min_height: f32,
     pub max_height: f32,
+    /// Map world size in Spring height units (0 if unknown).
+    pub map_width: u32,
+    pub map_height: u32,
 }
 
 pub struct LobbyApp {
@@ -1230,6 +1233,8 @@ impl LobbyApp {
                                                 values,
                                                 min_height: layer.min_height,
                                                 max_height: layer.max_height,
+                                                map_width: layer.map_width,
+                                                map_height: layer.map_height,
                                             },
                                         );
                                     }
@@ -1374,11 +1379,13 @@ impl LobbyApp {
                 self.usync.status = "Unloaded".into();
             }
             UnitsyncEvent::Crashed(msg) => {
+                // The manager automatically restarts with a fresh worker and
+                // reloads the library; show progress until Loaded/LoadFailed.
                 self.usync.loaded = false;
-                self.usync.loading = false;
-                self.usync.status = format!("Game data crash: {msg}");
+                self.usync.loading = true;
+                self.usync.status = format!("Game data worker crashed; reloading... ({msg})");
                 self.state.log_console(format!("unitsync worker crashed: {msg}"));
-                self.show_toast(format!("Game data crashed and was reloaded: {msg}"));
+                self.show_toast("Game data worker crashed; reloading...");
             }
             UnitsyncEvent::Error { op, message } => {
                 self.state

@@ -12,12 +12,19 @@ use std::time::{Duration, Instant};
 use lobby_unitsync::{UnitsyncClient, UnitsyncEvent};
 
 fn main() {
-    let path = std::env::args()
-        .nth(1)
-        .or_else(|| std::env::var("RUSTLOBBY_UNITSYNC_PATH").ok())
-        .expect("pass libunitsync.so path as argument");
+    let mut paths: Vec<String> = std::env::args().skip(1).collect();
+    if paths.is_empty() {
+        if let Ok(path) = std::env::var("RUSTLOBBY_UNITSYNC_PATH") {
+            paths.push(path);
+        }
+    }
+    let first_path = paths
+        .first()
+        .cloned()
+        .expect("pass one or more libunitsync.so paths as arguments");
     let client = UnitsyncClient::spawn();
-    client.load(path.clone());
+    client.load(first_path.clone());
+    let mut path_index = 0usize;
     let start = Instant::now();
     let mut loaded_once = false;
     let mut requested_info = false;
@@ -28,12 +35,14 @@ fn main() {
         .and_then(|s| s.parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(8));
+    let mut last_loaded_path = String::new();
     while start.elapsed() < deadline {
         if let Ok(ev) = client.recv_timeout(Duration::from_millis(200)) {
             match ev {
                 UnitsyncEvent::Loaded(data) => {
                     println!(
-                        "Loaded: version={} maps={} games={} data={}",
+                        "Loaded: path={} version={} maps={} games={} data={}",
+                        data.path,
                         data.version,
                         data.maps.len(),
                         data.games.len(),
@@ -41,6 +50,7 @@ fn main() {
                     );
                     if saw_crash {
                         reloaded_after_crash = true;
+                        saw_crash = false;
                     }
                     if !loaded_once {
                         loaded_once = true;
@@ -50,6 +60,15 @@ fn main() {
                         }
                         if let Some(g) = data.games.first() {
                             client.game_info(g.name.clone());
+                        }
+                    }
+                    if data.path != last_loaded_path {
+                        last_loaded_path = data.path.clone();
+                        if path_index + 1 < paths.len() {
+                            path_index += 1;
+                            let next = paths[path_index].clone();
+                            println!("Switching to: {next}");
+                            client.load(next);
                         }
                     }
                 }
@@ -91,7 +110,11 @@ fn main() {
                 UnitsyncEvent::Error { op, message } => println!("Error {op}: {message}"),
             }
         }
-        if std::env::var("UNITSYNC_CLI_EXIT_ON_LOAD").is_ok() && loaded_once {
+        if std::env::var("UNITSYNC_CLI_EXIT_ON_LOAD").is_ok()
+            && loaded_once
+            && path_index + 1 >= paths.len()
+            && last_loaded_path == paths[path_index]
+        {
             break;
         }
     }

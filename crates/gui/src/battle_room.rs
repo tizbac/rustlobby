@@ -197,12 +197,25 @@ impl LobbyApp {
         }
         ui.separator();
 
+        let central_w = ui.available_width();
+        let right_w = if central_w >= 1080.0 {
+            490.0
+        } else if central_w >= 760.0 {
+            (central_w * 0.44).clamp(340.0, 490.0)
+        } else {
+            (central_w * 0.46).clamp(280.0, 350.0)
+        };
+        let right_max_w = (central_w * 0.52).clamp(280.0, 560.0);
         // Right column: map preview, start boxes, host controls and game settings.
         egui::Panel::right("battle_room_right_panel")
             .resizable(true)
-            .default_size(490.0)
-            .min_size(330.0)
-            .max_size(720.0)
+            .default_size(right_w)
+            .min_size(280.0)
+            .max_size(right_max_w)
+            .show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("battle_room_right_scroll")
             .show(ui, |ui| {
         // ----- Map preview with 4 tabs: Map, Height, Metal, 3D -----
         self.request_map_preview(&info.map);
@@ -223,282 +236,303 @@ impl LobbyApp {
         let mut new_preview_tab: Option<MapPreviewTab> = None;
         let mut startrect_cmd: Option<ClientCommand> = None;
         let mut remove_rect_ally: Option<u8> = None;
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(250.0, 290.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.horizontal(|ui| {
-                        for tab in [
-                            MapPreviewTab::Map,
-                            MapPreviewTab::Height,
-                            MapPreviewTab::Metal,
-                            MapPreviewTab::Preview3D,
-                        ] {
-                            if ui
-                                .add(egui::Button::selectable(
-                                    self.battle_room.preview_tab == tab,
-                                    tab.label(),
-                                ))
-                                .clicked()
-                            {
-                                new_preview_tab = Some(tab);
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    match self.battle_room.preview_tab {
-                        MapPreviewTab::Map => {
-                            let resp = if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(
-                                    ui, &info.map, 235.0,
-                                ) {
-                                    battle_map_dl = true;
-                                }
-                                None
-                            } else {
-                                Some(crate::util::draw_map_preview(
-                                    ui,
-                                    minimap_tex.as_ref(),
-                                    &info.map,
-                                    235.0,
-                                    Some(&cb.start_rects),
-                                ))
-                            };
-                            if let Some(resp) = resp {
-                            if cb.am_host {
-                                let rect = resp.rect;
-                                let norm = |p: egui::Pos2| {
-                                    (
-                                        ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
-                                        ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
-                                    )
-                                };
-                                if resp.drag_started() {
-                                    if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                                        let (nx, ny) = norm(p);
-                                        self.battle_room.startrect_drag = Some((nx, ny));
-                                    }
-                                }
-                                if let Some((sx, sy)) = self.battle_room.startrect_drag {
-                                    let cur = resp
-                                        .interact_pointer_pos()
-                                        .or_else(|| ui.input(|i| i.pointer.latest_pos()))
-                                        .map(norm);
-                                    if resp.dragged() {
-                                        if let Some((ex, ey)) = cur {
-                                            let x0 = sx.min(ex);
-                                            let y0 = sy.min(ey);
-                                            let x1 = sx.max(ex);
-                                            let y1 = sy.max(ey);
-                                            let tr = egui::Rect::from_min_max(
-                                                egui::pos2(
-                                                    rect.left() + x0 * rect.width(),
-                                                    rect.top() + y0 * rect.height(),
-                                                ),
-                                                egui::pos2(
-                                                    rect.left() + x1 * rect.width(),
-                                                    rect.top() + y1 * rect.height(),
-                                                ),
-                                            );
-                                            let color = crate::util::startbox_color(
-                                                self.battle_room.rect_ally,
-                                            );
-                                            let painter = ui.painter_at(rect);
-                                            painter.rect_filled(
-                                                tr,
-                                                1.0,
-                                                Color32::from_rgba_unmultiplied(
-                                                    color.r(),
-                                                    color.g(),
-                                                    color.b(),
-                                                    45,
-                                                ),
-                                            );
-                                            painter.rect_stroke(
-                                                tr,
-                                                1.0,
-                                                egui::Stroke::new(2.0, color),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                        }
-                                    }
-                                    if resp.drag_stopped() {
-                                        if let Some((ex, ey)) = cur {
-                                            let x0 = sx.min(ex);
-                                            let y0 = sy.min(ey);
-                                            let x1 = sx.max(ex);
-                                            let y1 = sy.max(ey);
-                                            if (x1 - x0) > 0.015 && (y1 - y0) > 0.015 {
-                                                startrect_cmd = Some(ClientCommand::AddStartRect {
-                                                    ally: self.battle_room.rect_ally,
-                                                    left: (x0 * 200.0).round() as u32,
-                                                    top: (y0 * 200.0).round() as u32,
-                                                    right: (x1 * 200.0).round() as u32,
-                                                    bottom: (y1 * 200.0).round() as u32,
-                                                });
-                                            }
-                                        }
-                                        self.battle_room.startrect_drag = None;
-                                    }
-                                }
-                            }
-                            }
-                        }
-                        MapPreviewTab::Height => {
-                            if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
-                                    battle_map_dl = true;
-                                }
-                            } else {
-                                crate::util::draw_map_preview(
-                                    ui,
-                                    height_tex.as_ref(),
-                                    &info.map,
-                                    185.0,
-                                    None,
-                                );
-                            }
-                            ui.label(
-                                RichText::new("Heightmap")
-                                    .size(10.0)
-                                    .weak(),
-                            );
-                        }
-                        MapPreviewTab::Metal => {
-                            if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
-                                    battle_map_dl = true;
-                                }
-                            } else {
-                                crate::util::draw_map_preview(
-                                    ui,
-                                    metal_tex.as_ref(),
-                                    &info.map,
-                                    185.0,
-                                    None,
-                                );
-                            }
-                            ui.label(
-                                RichText::new("Metalmap")
-                                    .size(10.0)
-                                    .weak(),
-                            );
-                        }
-                        MapPreviewTab::Preview3D => {
-                            if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
-                                    battle_map_dl = true;
-                                }
-                            } else {
-                                crate::util::draw_terrain_3d(
-                                    ui,
-                                    minimap_tex.as_ref(),
-                                    height_raw.as_ref(),
-                                    &info.map,
-                                    185.0,
-                                    &mut self.battle_room.terrain_yaw,
-                                    &mut self.battle_room.terrain_pitch,
-                                    &mut self.battle_room.terrain_zoom,
-                                );
-                            }
-                            ui.label(
-                                RichText::new(
-                                    "3D preview: heightmap geometry + minimap texture; drag to rotate, wheel to zoom",
-                                )
-                                .size(10.0)
-                                .weak(),
-                            );
-                        }
-                    }
-                },
-            );
-            ui.add_space(10.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(format!("Map: {}", info.map)).strong());
-                if !self.usync.loaded {
-                    ui.label(
-                        RichText::new("Load maps and games to fetch map previews.")
-                            .italics()
-                            .color(Color32::from_rgb(150, 165, 190)),
-                    );
-                }
-                ui.add_space(4.0);
-                ui.label(RichText::new("Start boxes").strong());
-                if cb.start_rects.is_empty() {
-                    ui.label(
-                        RichText::new("No start rectangles set.")
-                            .italics()
-                            .color(Color32::from_rgb(140, 150, 170)),
-                    );
-                } else {
-                    for (ally, r) in &cb.start_rects {
-                        ui.horizontal(|ui| {
-                            let (swatch, _) = ui.allocate_exact_size(
-                                egui::vec2(12.0, 12.0),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().rect_filled(
-                                swatch,
-                                2.0,
-                                crate::util::startbox_color(*ally),
-                            );
-                            ui.label(format!(
-                                "Ally {ally}: left {} top {} right {} bottom {}",
-                                r.left, r.top, r.right, r.bottom
-                            ));
-                            if cb.am_host && ui.small_button("Remove").clicked() {
-                                remove_rect_ally = Some(*ally);
-                            }
-                        });
-                    }
-                }
-                if cb.am_host {
-                    ui.label(
-                        RichText::new(format!(
-                            "Drag on the Map tab to draw a start box for ally {}.",
-                            self.battle_room.rect_ally
+        macro_rules! preview_pane {
+            ($ui:expr) => {{
+                let ui = &mut *$ui;
+            ui.horizontal(|ui| {
+                for tab in [
+                    MapPreviewTab::Map,
+                    MapPreviewTab::Height,
+                    MapPreviewTab::Metal,
+                    MapPreviewTab::Preview3D,
+                ] {
+                    if ui
+                        .add(egui::Button::selectable(
+                            self.battle_room.preview_tab == tab,
+                            tab.label(),
                         ))
-                        .size(11.0)
-                        .color(Color32::from_rgb(160, 175, 200)),
-                    );
-                    ui.add_space(3.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Ally");
-                        ui.add(egui::DragValue::new(&mut self.battle_room.rect_ally).range(0..=15));
-                        for (label, val) in [
-                            ("L", &mut self.battle_room.rect_left),
-                            ("T", &mut self.battle_room.rect_top),
-                            ("R", &mut self.battle_room.rect_right),
-                            ("B", &mut self.battle_room.rect_bottom),
-                        ] {
-                            ui.label(label);
-                            ui.add(egui::DragValue::new(val).range(0..=200));
+                        .clicked()
+                    {
+                        new_preview_tab = Some(tab);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            match self.battle_room.preview_tab {
+                MapPreviewTab::Map => {
+                    let resp = if battle_map_missing {
+                        if crate::util::draw_missing_map_prompt(
+                            ui, &info.map, 235.0,
+                        ) {
+                            battle_map_dl = true;
                         }
-                        if ui.button("Add/Update box").clicked() {
-                            startrect_cmd = Some(ClientCommand::AddStartRect {
-                                ally: self.battle_room.rect_ally,
-                                left: self.battle_room.rect_left,
-                                top: self.battle_room.rect_top,
-                                right: self.battle_room.rect_right,
-                                bottom: self.battle_room.rect_bottom,
-                            });
+                        None
+                    } else {
+                        Some(crate::util::draw_map_preview(
+                            ui,
+                            minimap_tex.as_ref(),
+                            &info.map,
+                            235.0,
+                            Some(&cb.start_rects),
+                        ))
+                    };
+                    if let Some(resp) = resp {
+                    if cb.am_host {
+                        let rect = resp.rect;
+                        let norm = |p: egui::Pos2| {
+                            (
+                                ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
+                                ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
+                            )
+                        };
+                        if resp.drag_started() {
+                            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                                let (nx, ny) = norm(p);
+                                self.battle_room.startrect_drag = Some((nx, ny));
+                            }
                         }
-                    });
+                        if let Some((sx, sy)) = self.battle_room.startrect_drag {
+                            let cur = resp
+                                .interact_pointer_pos()
+                                .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                                .map(norm);
+                            if resp.dragged() {
+                                if let Some((ex, ey)) = cur {
+                                    let x0 = sx.min(ex);
+                                    let y0 = sy.min(ey);
+                                    let x1 = sx.max(ex);
+                                    let y1 = sy.max(ey);
+                                    let tr = egui::Rect::from_min_max(
+                                        egui::pos2(
+                                            rect.left() + x0 * rect.width(),
+                                            rect.top() + y0 * rect.height(),
+                                        ),
+                                        egui::pos2(
+                                            rect.left() + x1 * rect.width(),
+                                            rect.top() + y1 * rect.height(),
+                                        ),
+                                    );
+                                    let color = crate::util::startbox_color(
+                                        self.battle_room.rect_ally,
+                                    );
+                                    let painter = ui.painter_at(rect);
+                                    painter.rect_filled(
+                                        tr,
+                                        1.0,
+                                        Color32::from_rgba_unmultiplied(
+                                            color.r(),
+                                            color.g(),
+                                            color.b(),
+                                            45,
+                                        ),
+                                    );
+                                    painter.rect_stroke(
+                                        tr,
+                                        1.0,
+                                        egui::Stroke::new(2.0, color),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            }
+                            if resp.drag_stopped() {
+                                if let Some((ex, ey)) = cur {
+                                    let x0 = sx.min(ex);
+                                    let y0 = sy.min(ey);
+                                    let x1 = sx.max(ex);
+                                    let y1 = sy.max(ey);
+                                    if (x1 - x0) > 0.015 && (y1 - y0) > 0.015 {
+                                        startrect_cmd = Some(ClientCommand::AddStartRect {
+                                            ally: self.battle_room.rect_ally,
+                                            left: (x0 * 200.0).round() as u32,
+                                            top: (y0 * 200.0).round() as u32,
+                                            right: (x1 * 200.0).round() as u32,
+                                            bottom: (y1 * 200.0).round() as u32,
+                                        });
+                                    }
+                                }
+                                self.battle_room.startrect_drag = None;
+                            }
+                        }
+                    }
+                    }
+                }
+                MapPreviewTab::Height => {
+                    if battle_map_missing {
+                        if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
+                            battle_map_dl = true;
+                        }
+                    } else {
+                        crate::util::draw_map_preview(
+                            ui,
+                            height_tex.as_ref(),
+                            &info.map,
+                            185.0,
+                            None,
+                        );
+                    }
                     ui.label(
-                        RichText::new("Start box coordinates are 0..200 (map fraction * 2).")
+                        RichText::new("Heightmap")
                             .size(10.0)
                             .weak(),
                     );
                 }
-                ui.add_space(4.0);
+                MapPreviewTab::Metal => {
+                    if battle_map_missing {
+                        if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
+                            battle_map_dl = true;
+                        }
+                    } else {
+                        crate::util::draw_map_preview(
+                            ui,
+                            metal_tex.as_ref(),
+                            &info.map,
+                            185.0,
+                            None,
+                        );
+                    }
+                    ui.label(
+                        RichText::new("Metalmap")
+                            .size(10.0)
+                            .weak(),
+                    );
+                }
+                MapPreviewTab::Preview3D => {
+                    if battle_map_missing {
+                        if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
+                            battle_map_dl = true;
+                        }
+                    } else {
+                        crate::util::draw_terrain_3d(
+                            ui,
+                            minimap_tex.as_ref(),
+                            height_raw.as_ref(),
+                            &info.map,
+                            185.0,
+                            &mut self.battle_room.terrain_yaw,
+                            &mut self.battle_room.terrain_pitch,
+                            &mut self.battle_room.terrain_zoom,
+                        );
+                    }
+                    ui.label(
+                        RichText::new(
+                            "3D preview: heightmap geometry + minimap texture; drag to rotate, wheel to zoom",
+                        )
+                        .size(10.0)
+                        .weak(),
+                    );
+                }
+            }
+            }};
+        }
+        macro_rules! info_pane {
+            ($ui:expr) => {{
+                let ui = &mut *$ui;
+            ui.label(RichText::new(format!("Map: {}", info.map)).strong());
+            if !self.usync.loaded {
                 ui.label(
-                    RichText::new("Tabs: Map, Height, Metal, 3D.")
-                    .size(10.0)
-                    .weak(),
+                    RichText::new("Load maps and games to fetch map previews.")
+                        .italics()
+                        .color(Color32::from_rgb(150, 165, 190)),
                 );
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Start boxes").strong());
+            if cb.start_rects.is_empty() {
+                ui.label(
+                    RichText::new("No start rectangles set.")
+                        .italics()
+                        .color(Color32::from_rgb(140, 150, 170)),
+                );
+            } else {
+                for (ally, r) in &cb.start_rects {
+                    ui.horizontal(|ui| {
+                        let (swatch, _) = ui.allocate_exact_size(
+                            egui::vec2(12.0, 12.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            swatch,
+                            2.0,
+                            crate::util::startbox_color(*ally),
+                        );
+                        ui.label(format!(
+                            "Ally {ally}: left {} top {} right {} bottom {}",
+                            r.left, r.top, r.right, r.bottom
+                        ));
+                        if cb.am_host && ui.small_button("Remove").clicked() {
+                            remove_rect_ally = Some(*ally);
+                        }
+                    });
+                }
+            }
+            if cb.am_host {
+                ui.label(
+                    RichText::new(format!(
+                        "Drag on the Map tab to draw a start box for ally {}.",
+                        self.battle_room.rect_ally
+                    ))
+                    .size(11.0)
+                    .color(Color32::from_rgb(160, 175, 200)),
+                );
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Ally");
+                    ui.add(egui::DragValue::new(&mut self.battle_room.rect_ally).range(0..=15));
+                    for (label, val) in [
+                        ("L", &mut self.battle_room.rect_left),
+                        ("T", &mut self.battle_room.rect_top),
+                        ("R", &mut self.battle_room.rect_right),
+                        ("B", &mut self.battle_room.rect_bottom),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(val).range(0..=200));
+                    }
+                    if ui.button("Add/Update box").clicked() {
+                        startrect_cmd = Some(ClientCommand::AddStartRect {
+                            ally: self.battle_room.rect_ally,
+                            left: self.battle_room.rect_left,
+                            top: self.battle_room.rect_top,
+                            right: self.battle_room.rect_right,
+                            bottom: self.battle_room.rect_bottom,
+                        });
+                    }
+                });
+                ui.label(
+                    RichText::new("Start box coordinates are 0..200 (map fraction * 2).")
+                        .size(10.0)
+                        .weak(),
+                );
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Tabs: Map, Height, Metal, 3D.")
+                .size(10.0)
+                .weak(),
+            );            }};
+        }
+        // Keep preview and map/start-box info side by side only when there is
+        // enough horizontal room; otherwise stack them so they never overlap.
+        if ui.available_width() >= 470.0 {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(250.0, 290.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        preview_pane!(ui);
+                    },
+                );
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    info_pane!(ui);
+                });
             });
-        });
+        } else {
+            ui.vertical(|ui| {
+                preview_pane!(ui);
+                ui.add_space(6.0);
+                info_pane!(ui);
+            });
+        }
         if let Some(tab) = new_preview_tab {
             self.battle_room.preview_tab = tab;
         }
@@ -517,7 +551,7 @@ impl LobbyApp {
         let mut set_map: Option<lobby_unitsync::MapEntry> = None;
         let mut lookup_map: Option<String> = None;
         if cb.am_host {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let lock_label = if info.locked { "Unlock battle" } else { "Lock battle" };
                 if ui.button(lock_label).clicked() {
                     cmds.push(ClientCommand::UpdateBattleInfo {
@@ -608,7 +642,7 @@ impl LobbyApp {
                             ui.label(RichText::new("No script tags set.").italics());
                         } else {
                             for (k, v) in &cb.script_tags {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(k).monospace());
                                     ui.label("=");
                                     ui.label(v);
@@ -624,7 +658,7 @@ impl LobbyApp {
             });
         if cb.am_host {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Key");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.battle_room.script_key)
@@ -649,6 +683,7 @@ impl LobbyApp {
                 }
             });
         }
+            });
             });
 
         // Always-visible battle chat at the bottom of the battle room.
@@ -708,6 +743,10 @@ impl LobbyApp {
             });
 
         // Left column: player list above battle chat; player list frame fills the gap.
+        // Clip to the remaining left/top region so overflowing table content can
+        // never paint over the map panel or the battle chat.
+        let left_clip = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        ui.set_clip_rect(left_clip);
         let mut persist_playing: Option<bool> = None;
         // ----- Players & teams -----
         let mut members: Vec<BattleMember> = cb.members.values().cloned().collect();
@@ -744,19 +783,30 @@ impl LobbyApp {
             }
         });
         let battle_sides = self.battle_sides.clone();
-        let bar_reserve = 78.0;
-        let frame_outer_h = (ui.available_height() - bar_reserve).max(120.0);
-        let table_h = (frame_outer_h - 16.0).max(80.0);
+        let left_w = ui.available_width();
+        // The controls wrap to two rows on narrow windows, so reserve more
+        // height there and never force the table taller than the space left.
+        let bar_reserve = if left_w < 520.0 { 112.0 } else { 78.0 };
+        let avail_h = ui.available_height();
+        let frame_outer_h = (avail_h - bar_reserve).max(72.0);
+        let table_h = (frame_outer_h - 16.0).max(56.0);
         egui::Frame::NONE
             .fill(Color32::from_rgb(20, 25, 34))
             .corner_radius(5.0)
             .inner_margin(8.0)
             .show(ui, |ui| {
             ui.set_min_height(table_h);
-            egui::ScrollArea::vertical()
+            let mut members_scroll = egui::ScrollArea::both()
                 .max_height(table_h)
                 .auto_shrink([false, false])
-                .id_salt("battle_members_scroll")
+                .id_salt("battle_members_scroll");
+            if left_w < 560.0 {
+                // Make horizontal overflow discoverable on narrow windows.
+                members_scroll = members_scroll.scroll_bar_visibility(
+                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                );
+            }
+            members_scroll
                 .show(ui, |ui| {
                     egui::Grid::new("battle_members_grid")
                         .num_columns(10)

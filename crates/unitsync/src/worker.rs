@@ -672,19 +672,22 @@ struct Worker {
 /// Some Spring engines leave `liblzma` symbols undefined in libunitsync.so
 /// (the engine executable normally provides them). Preload liblzma with
 /// RTLD_GLOBAL before dlopen so libunitsync resolves those symbols reliably.
+#[cfg(unix)]
 fn preload_dependencies() -> Vec<libloading::os::unix::Library> {
     let mut libs = Vec::new();
-    #[cfg(unix)]
-    {
-        use libloading::os::unix::{Library as UnixLibrary, RTLD_GLOBAL, RTLD_LAZY};
-        for name in ["liblzma.so.5", "liblzma.so"] {
-            if let Ok(lib) = unsafe { UnixLibrary::open(Some(name), RTLD_GLOBAL | RTLD_LAZY) } {
-                libs.push(lib);
-                break;
-            }
+    use libloading::os::unix::{Library as UnixLibrary, RTLD_GLOBAL, RTLD_LAZY};
+    for name in ["liblzma.so.5", "liblzma.so"] {
+        if let Ok(lib) = unsafe { UnixLibrary::open(Some(name), RTLD_GLOBAL | RTLD_LAZY) } {
+            libs.push(lib);
+            break;
         }
     }
     libs
+}
+
+#[cfg(not(unix))]
+fn preload_dependencies() -> Vec<()> {
+    Vec::new()
 }
 
 impl Worker {
@@ -809,6 +812,7 @@ pub fn run_worker() -> ! {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
+    #[cfg(unix)]
     let preloaded = preload_dependencies();
     let mut worker = Worker {
         lib: None,

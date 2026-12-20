@@ -129,13 +129,32 @@ where
     });
 }
 
+fn default_user_spring_root() -> PathBuf {
+    if cfg!(windows) {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            return PathBuf::from(profile)
+                .join("Documents")
+                .join("My Games")
+                .join("Spring");
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Documents")
+                .join("My Games")
+                .join("Spring");
+        }
+    } else {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(".spring");
+        }
+    }
+    PathBuf::from(".spring")
+}
+
 fn resolve_root(raw: &str) -> PathBuf {
     let p = PathBuf::from(raw.trim());
     if raw.trim().is_empty() || p.is_relative() {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".into());
-        return PathBuf::from(home).join(".spring");
+        return default_user_spring_root();
     }
     p
 }

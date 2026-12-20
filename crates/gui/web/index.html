@@ -29,7 +29,7 @@
     <h2>Browser bridge extension required</h2>
     <p>RustLobby runs fully in your browser, but Spring lobby servers use raw TCP/STLS, local maps/games use UnitSync, and launching Spring needs a native helper. Install the browser extension and its small native host helper for your OS.</p>
     <p>1. Download the extension for your browser and load it (Chromium: <code>chrome://extensions</code> → Developer mode → Load unpacked after unzipping; Firefox: <code>about:debugging</code> → This Firefox → Load Temporary Add-on with <code>manifest.json</code>).<br>
-       2. Download the native host, unzip it and run <code>./install-native-host.sh</code> (Linux).<br>
+       2. Download the native host for your OS, unzip it and run <code>./install-native-host.sh</code> (Linux) or <code>install-native-host.bat</code> (Windows).<br>
        3. Click “I installed it” and refresh if needed.</p>
     <div class="row">
       <a class="btn" id="dl-chromium" href="extensions/rustlobby-chromium-extension.zip" download>Download Chromium extension (.zip)</a>
@@ -37,6 +37,7 @@
     </div>
     <div class="row">
       <a class="btn secondary" href="native/rustlobby-native-host-linux-x86_64.tar.gz" download>Download native host (Linux x86_64)</a>
+      <a class="btn secondary" href="native/rustlobby-native-host-windows-x86_64.zip" download>Download native host (Windows x86_64)</a>
       <a class="btn secondary" href="native/README.txt" target="_blank">Native host install instructions</a>
       <button class="btn" id="bridge-recheck" style="border:0;cursor:pointer">I installed it</button>
     </div>

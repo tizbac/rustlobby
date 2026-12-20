@@ -76,13 +76,39 @@ jobs:
           if-no-files-found: error
 
 
+
+  windows:
+    name: Build Windows desktop lobby
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build RustLobby for Windows
+        run: cargo build --release --locked -p rustlobby --bin rustlobby
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/rustlobby.exe dist/
+          Copy-Item README.md, LICENSE dist/
+          Copy-Item packaging/icons/rustlobby-256.png dist/rustlobby.png
+          Compress-Archive -Path dist/* -DestinationPath dist/rustlobby-windows-x86_64.zip -Force
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustlobby-windows
+          path: dist/rustlobby-windows-x86_64.zip
+          if-no-files-found: error
+
   web:
     name: Build WASM web app
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install WASM target
-        run: rustup target add wasm32-unknown-unknown
+      - name: Install WASM and Windows cross targets
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          rustup target add wasm32-unknown-unknown x86_64-pc-windows-gnu
       - name: Build web app and extension packages
         run: ./packaging/build-web.sh
       - name: Upload web bundle
@@ -94,7 +120,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [deb, arch, web]
+    needs: [deb, arch, web, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

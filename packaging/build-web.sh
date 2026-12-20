@@ -39,6 +39,16 @@ cargo build --release --locked --target wasm32-unknown-unknown --bin rustlobby-w
 if [[ "$(uname -s)" == "Linux" ]]; then
     cargo build --release --locked -p rustlobby-native-host --bin rustlobby-native-host
 fi
+# Cross-compile the Windows native host when the mingw toolchain is available.
+WIN_HOST_BIN=""
+if [[ "$(uname -s)" == "Linux" ]] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    rustup target add x86_64-pc-windows-gnu >/dev/null 2>&1 || true
+    if CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+        cargo build --release --locked --target x86_64-pc-windows-gnu \
+            -p rustlobby-native-host --bin rustlobby-native-host; then
+        WIN_HOST_BIN="$ROOT_DIR/target/x86_64-pc-windows-gnu/release/rustlobby-native-host.exe"
+    fi
+fi
 
 rm -rf "$DIST_WEB" "$BUILD_DIR"
 mkdir -p "$DIST_WEB/extensions" "$DIST_WEB/native" "$BUILD_DIR/extensions/chromium" "$BUILD_DIR/extensions/firefox"
@@ -76,6 +86,19 @@ TXT
     cp "$NATIVE_DIR"/com.rustlobby.bridge.*.json "$DIST_WEB/native/"
     tar -C "$NATIVE_DIR" -czf "$DIST_WEB/native/rustlobby-native-host-linux-x86_64.tar.gz" \
         rustlobby-native-host install-native-host.sh com.rustlobby.bridge.chromium.json com.rustlobby.bridge.firefox.json README.txt
+fi
+
+# Native host package (Windows x86_64, cross-compiled when available).
+if [[ -n "$WIN_HOST_BIN" && -f "$WIN_HOST_BIN" ]]; then
+    WIN_DIR="$BUILD_DIR/native-win"
+    mkdir -p "$WIN_DIR"
+    cp "$WIN_HOST_BIN" "$WIN_DIR/rustlobby-native-host.exe"
+    cp extension/native/install-native-host.ps1 extension/native/install-native-host.bat extension/native/README-windows.txt "$WIN_DIR/"
+    cp extension/native/com.rustlobby.bridge.chromium.json "$WIN_DIR/com.rustlobby.bridge.chromium.template.json"
+    cp extension/native/com.rustlobby.bridge.firefox.json "$WIN_DIR/com.rustlobby.bridge.firefox.template.json"
+    mkdir -p "$DIST_WEB/native"
+    cp "$WIN_DIR/install-native-host.ps1" "$WIN_DIR/install-native-host.bat" "$WIN_DIR/README-windows.txt" "$DIST_WEB/native/"
+    (cd "$WIN_DIR" && zip -q -r "$DIST_WEB/native/rustlobby-native-host-windows-x86_64.zip" .)
 fi
 
 # Deployable zip (index.html at zip root).

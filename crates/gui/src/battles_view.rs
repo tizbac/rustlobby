@@ -130,6 +130,7 @@ impl LobbyApp {
         let mut join_action: Option<i32> = None;
         let mut select_action: Option<i32> = None;
         let mut download_map_action: Option<String> = None;
+        let mut download_game_action: Option<String> = None;
 
         // Request map previews for visible battles and the selected detail.
         for b in &battles {
@@ -220,6 +221,10 @@ impl LobbyApp {
                         let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
                         let preview_failed = self.map_preview_failed_for(&b.map);
                         let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
+                        let game_missing = self.usync.loaded && !self.game_is_installed(&b.mod_name);
+                        let game_downloading = self
+                            .resource_downloads_running
+                            .contains(&format!("game:{}", crate::app::map_key(&b.mod_name)));
                         let selected = self.battle_list.selected_battle == Some(b.id);
                         let is_mine = self
                             .state
@@ -324,11 +329,42 @@ impl LobbyApp {
                                         );
                                     });
 
-                                    table_cell(ui, C_GAME, ROW_H, cell_layout, |ui| {
+                                    table_cell(ui, C_GAME, ROW_H, top_layout, |ui| {
+                                        ui.add_space(3.0);
                                         ui.add(
                                             egui::Label::new(truncate(&b.mod_name, 24))
                                                 .truncate(),
                                         );
+                                        if game_missing {
+                                            let label = if game_downloading {
+                                                "Downloading..."
+                                            } else {
+                                                "Download game"
+                                            };
+                                            let resp = ui.add_enabled(
+                                                !game_downloading,
+                                                egui::Button::new(
+                                                    RichText::new(label)
+                                                        .size(10.0)
+                                                        .color(if game_downloading {
+                                                            Color32::from_rgb(160, 175, 200)
+                                                        } else {
+                                                            Color32::from_rgb(255, 210, 115)
+                                                        }),
+                                                )
+                                                .small(),
+                                            );
+                                            if resp
+                                                .on_hover_text(format!(
+                                                    "Game '{}' is not installed. Click to download it.",
+                                                    b.mod_name
+                                                ))
+                                                .clicked()
+                                            {
+                                                download_game_action =
+                                                    Some(b.mod_name.clone());
+                                            }
+                                        }
                                     });
                                     table_cell(ui, C_MAP, ROW_H, cell_layout, |ui| {
                                         ui.add(
@@ -397,6 +433,9 @@ impl LobbyApp {
         if let Some(map) = download_map_action {
             self.start_map_download(map, false);
         }
+        if let Some(game) = download_game_action {
+            self.start_game_download(game, false);
+        }
         if let Some(id) = join_action {
             self.try_join_battle(id);
         }
@@ -406,6 +445,10 @@ impl LobbyApp {
                 self.request_map_preview(&b.map);
                 let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
                 let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
+                let game_missing = self.usync.loaded && !self.game_is_installed(&b.mod_name);
+                let game_downloading = self
+                    .resource_downloads_running
+                    .contains(&format!("game:{}", crate::app::map_key(&b.mod_name)));
                 ui.separator();
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(22, 27, 37))
@@ -413,6 +456,7 @@ impl LobbyApp {
                     .corner_radius(6.0)
                     .show(ui, |ui| {
                         let mut download_clicked = false;
+                        let mut download_game_clicked = false;
                         ui.horizontal_top(|ui| {
                             if map_missing {
                                 download_clicked = crate::util::draw_missing_map_prompt(
@@ -492,13 +536,38 @@ impl LobbyApp {
                                     );
                                 }
                                 ui.add_space(4.0);
-                                if ui.button("Join this battle").clicked() && !in_battle {
-                                    self.try_join_battle(b.id);
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Join this battle").clicked() && !in_battle {
+                                        self.try_join_battle(b.id);
+                                    }
+                                    if game_missing {
+                                        let label = if game_downloading {
+                                            "Downloading game..."
+                                        } else {
+                                            "Download game"
+                                        };
+                                        if ui
+                                            .add_enabled(
+                                                !game_downloading,
+                                                egui::Button::new(label),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Game '{}' is not installed. Click to download it.",
+                                                b.mod_name
+                                            ))
+                                            .clicked()
+                                        {
+                                            download_game_clicked = true;
+                                        }
+                                    }
+                                });
                             });
                         });
                         if download_clicked {
                             self.start_map_download(b.map.clone(), false);
+                        }
+                        if download_game_clicked {
+                            self.start_game_download(b.mod_name.clone(), false);
                         }
                     });
             }

@@ -32,6 +32,7 @@ self-contained, swappable protocol crate.
   - Game launch from the Battle Room: writes `<spring-root>/script.txt` (players, teams, bots, start rects, restrictions, map/mod options, side names from UnitSync) and spawns the engine **detached** from the lobby (`setsid()` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows, stdio redirected to `rustlobby-spring.log`) so closing or crashing the lobby does not kill the running game. The lobby reports `MYSTATUS` ingame/back automatically.
   - Resource status in battle room (map/game/engine installed or missing) with direct download buttons
   - Missing map previews show a clickable download icon in the battle list, battle detail, host dialog and battle room (preview is shown when installed)
+  - Missing games show a clickable "Download game" button in the battle list Game column and battle detail panel
   - Joining a battle automatically downloads a missing map and game/mod (SpringFiles map search; Rapid with SpringFiles fallback for games)
 - **Isolated UnitSync**
   - `libunitsync.so` is **never loaded into the lobby process**

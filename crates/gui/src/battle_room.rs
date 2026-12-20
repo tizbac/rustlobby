@@ -660,8 +660,9 @@ impl LobbyApp {
             .iter()
             .map(|(name, m)| (name.clone(), m.team_color))
             .collect();
+        let chat_panel_h = (ui.available_height() * 0.60).clamp(160.0, 720.0);
         egui::Panel::bottom("battle_room_chat_panel")
-            .exact_size(210.0)
+            .exact_size(chat_panel_h)
             .show(ui, |ui| {
                 ui.label(RichText::new("Battle chat").strong());
                 let input_h = 88.0;

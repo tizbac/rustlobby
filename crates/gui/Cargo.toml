@@ -4,9 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "rustlobby"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rustlobby"
 path = "src/main.rs"
+
+[[bin]]
+name = "rustlobby-web"
+path = "src/web_main.rs"
 
 [dependencies]
 base64.workspace = true
@@ -19,7 +27,20 @@ lobby-core = { path = "../core" }
 lobby-downloader = { path = "../downloader" }
 lobby-protocol = { path = "../protocol" }
 lobby-unitsync = { path = "../unitsync" }
-keyring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { workspace = true, features = ["x11", "wayland"] }
+keyring.workspace = true
 winit.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Location", "Storage", "MessageEvent", "Event", "EventTarget"] }
+web-time = "1.1"
+getrandom = { version = "0.2", features = ["js"] }
+lobby-web-bridge = { path = "../web-bridge" }
+log = "0.4"

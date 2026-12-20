@@ -169,6 +169,31 @@ then `Loaded` again, proving automatic worker restart/reload.
   24.04 and Arch Linux packages and attaches them to the GitHub Release when a
   `v*` tag is pushed.
 
+## Browser / WASM build
+
+The same egui UI can be compiled to WebAssembly:
+
+```bash
+./packaging/build-web.sh
+```
+
+Outputs:
+
+- `dist/web/` — deployable static site (`index.html`, `rustlobby-web.js`,
+  `rustlobby-web_bg.wasm`, extension zips and native-host archive)
+- `dist/rustlobby-web-<version>.zip` — zip of `dist/web/` ready to upload to a
+  webserver
+
+Browsers cannot open Spring's raw TCP/STLS lobby sockets, load native
+`libunitsync.so`, access local Spring files, or spawn the Spring executable.
+The web build therefore ships a cross-browser extension (`extension/chromium`
+manifest and `extension/firefox` manifest) and a small native-messaging host
+(`rustlobby-native-host`). The extension bridges `window.postMessage` to the
+native host, which replaces the desktop UnitSync worker and provides TCP/STLS
+lobby connections, UnitSync, downloads and detached game launch. The web UI
+asks users to download the extension for their browser and the native host
+helper; settings and saved credentials use `localStorage`.
+
 ## Multiple engines
 
 - Engine discovery scans `<spring-root>/engine/*` and `<spring-root>/engine/*/*`

@@ -6,7 +6,9 @@
 //! operating system's keyring/credential store (Secret Service on Linux,
 //! Credential Manager on Windows, Keychain on macOS).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,7 @@ impl Default for AppSettings {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn config_path() -> PathBuf {
     if cfg!(windows) {
         if let Ok(appdata) = std::env::var("APPDATA") {
@@ -68,6 +71,22 @@ pub fn config_path() -> PathBuf {
 }
 
 impl AppSettings {
+    #[cfg(target_arch = "wasm32")]
+    pub fn load() -> Self {
+        let Some(text) = lobby_web_bridge::storage_get("rustlobby.settings") else {
+            return Self::default();
+        };
+        serde_json::from_str::<AppSettings>(&text).unwrap_or_default()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn save(&self) -> Result<(), String> {
+        let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        lobby_web_bridge::storage_set("rustlobby.settings", &text);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load() -> Self {
         let path = config_path();
         let Ok(text) = fs::read_to_string(&path) else {
@@ -79,6 +98,7 @@ impl AppSettings {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self) -> Result<(), String> {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -104,7 +124,9 @@ fn account_key(host: &str, port: &str, username: &str) -> String {
     format!("{username}@{host}:{port}")
 }
 
-/// Save a password in the system credential store/keyring.
+/// Save a password in the system credential store/keyring (desktop) or
+/// localStorage (WASM build).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn keyring_save(host: &str, port: &str, username: &str, password: &str) -> Result<(), String> {
     let user = account_key(host, port, username);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &user)
@@ -115,6 +137,7 @@ pub fn keyring_save(host: &str, port: &str, username: &str, password: &str) -> R
 }
 
 /// Load a password from the system credential store/keyring.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn keyring_load(host: &str, port: &str, username: &str) -> Result<String, String> {
     let user = account_key(host, port, username);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &user)
@@ -125,6 +148,7 @@ pub fn keyring_load(host: &str, port: &str, username: &str) -> Result<String, St
 }
 
 /// Remove saved credentials from the system credential store/keyring.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn keyring_delete(host: &str, port: &str, username: &str) -> Result<(), String> {
     let user = account_key(host, port, username);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &user)
@@ -133,4 +157,25 @@ pub fn keyring_delete(host: &str, port: &str, username: &str) -> Result<(), Stri
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!("system keyring delete failed: {e}")),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn keyring_save(host: &str, port: &str, username: &str, password: &str) -> Result<(), String> {
+    let key = format!("rustlobby.credential.{}", account_key(host, port, username));
+    lobby_web_bridge::storage_set(&key, password);
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn keyring_load(host: &str, port: &str, username: &str) -> Result<String, String> {
+    let key = format!("rustlobby.credential.{}", account_key(host, port, username));
+    lobby_web_bridge::storage_get(&key)
+        .ok_or_else(|| "no saved credentials in browser storage".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn keyring_delete(host: &str, port: &str, username: &str) -> Result<(), String> {
+    let key = format!("rustlobby.credential.{}", account_key(host, port, username));
+    lobby_web_bridge::storage_remove(&key);
+    Ok(())
 }

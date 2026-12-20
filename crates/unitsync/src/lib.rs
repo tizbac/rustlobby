@@ -257,6 +257,9 @@ impl UnitsyncClient {
         }
     }
 
+    pub fn request_op(&self, op: WorkerOp) {
+        let _ = self.tx.send(ManagerMsg::Request(op));
+    }
     pub fn load(&self, path: impl Into<String>) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::Load {
             path: path.into(),

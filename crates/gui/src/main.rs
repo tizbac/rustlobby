@@ -1,20 +1,7 @@
 // Copyright (C) 2026 Tiziano Bacocco
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-mod app;
-mod battle_room;
-mod battles_view;
-mod chat_view;
-mod console_view;
-mod control;
-mod downloads_view;
-mod flags;
-mod settings;
-mod sound;
-mod unitsync_view;
-mod util;
-
-use app::LobbyApp;
+use rustlobby::app::LobbyApp;
 
 fn main() -> eframe::Result<()> {
     // Worker mode: the lobby spawns this same executable with

@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
 // Copyright (C) 2026 Tiziano Bacocco
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -1141,12 +1143,17 @@ pub fn extract_archive(archive: &Path, dest: &Path) -> Result<(), String> {
     let is_7z = archive
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    #[cfg(not(target_arch = "wasm32"))]
     if is_7z {
         // Pure Rust 7z extraction so no external 7z binary is required.
         sevenz_rust2::decompress_file(archive, dest)
             .map_err(|e| format!("7z extraction failed for {}: {e}", archive.display()))?;
         make_engine_executables(dest);
         return Ok(());
+    }
+    #[cfg(target_arch = "wasm32")]
+    if is_7z {
+        return Err("7z extraction is handled by the native host".into());
     }
     let candidates: Vec<(&str, Vec<String>)> = {
         let name = archive.to_string_lossy().to_string();
@@ -1282,3 +1289,52 @@ mod tests {
         assert_eq!(pkgs[0].base_url, "https://repos.springrts.com/bar");
     }
 }
+
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::*;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_types {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+    pub struct SpringFilesResult {
+        #[serde(default)]
+        pub name: String,
+        #[serde(default)]
+        pub filename: String,
+        #[serde(default)]
+        pub category: String,
+        #[serde(default)]
+        pub md5: String,
+        #[serde(default)]
+        pub size: u64,
+        #[serde(default)]
+        pub version: String,
+        #[serde(default)]
+        pub mirrors: Vec<String>,
+        #[serde(default)]
+        pub depends: Vec<String>,
+        #[serde(default)]
+        pub springname: String,
+        #[serde(default)]
+        pub sdp: String,
+        #[serde(default)]
+        pub timestamp: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RapidPackage {
+        pub repo: String,
+        pub short_name: String,
+        pub hash: String,
+        pub name: String,
+        pub depends: String,
+        pub base_url: String,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use wasm_types::*;

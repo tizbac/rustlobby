@@ -710,6 +710,10 @@ mod wasm {
             }));
             Ok(())
         }
+        pub fn clear_connection(&mut self) {
+            self.connected.store(false, Ordering::Relaxed);
+            self.active.store(false, Ordering::Relaxed);
+        }
         pub fn disconnect(&mut self, reason: Option<String>) {
             lobby_web_bridge::send(serde_json::json!({
                 "kind": "lobby_disconnect",

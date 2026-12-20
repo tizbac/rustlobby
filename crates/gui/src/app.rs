@@ -41,7 +41,7 @@ pub enum ChatTab {
     Private(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum SearchItem {
     Http(SpringFilesResult),
     Rapid(RapidPackage),
@@ -251,6 +251,7 @@ pub struct BattleRoomUi {
     pub terrain_zoom: f32,
     pub startrect_drag: Option<(f32, f32)>,
     pub add_bot_open: bool,
+    pub focus_chat_input: bool,
 }
 
 impl Default for BattleRoomUi {
@@ -276,6 +277,7 @@ impl Default for BattleRoomUi {
             terrain_zoom: 1.0,
             startrect_drag: None,
             add_bot_open: false,
+            focus_chat_input: false,
         }
     }
 }
@@ -291,6 +293,7 @@ pub struct ChatUi {
     pub unread: HashMap<ChatTab, u32>,
     pub input_history: Vec<String>,
     pub last_pm_event: u64,
+    pub focus_input: bool,
 }
 
 pub struct UnitsyncUi {
@@ -515,6 +518,7 @@ pub struct LobbyApp {
     pub map_height_raw: HashMap<String, HeightmapRaw>,
     pub auto_download_started: HashSet<String>,
     pub resource_downloads_running: HashSet<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub control: Option<crate::control::ControlServer>,
     pub rank_textures: HashMap<u8, egui::TextureHandle>,
     pub flag_textures: HashMap<String, egui::TextureHandle>,
@@ -610,6 +614,7 @@ impl LobbyApp {
             map_height_raw: HashMap::new(),
             auto_download_started: HashSet::new(),
             resource_downloads_running: HashSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             control: crate::control::ControlServer::maybe_start(),
             rank_textures: HashMap::new(),
             flag_textures: HashMap::new(),
@@ -798,6 +803,17 @@ impl LobbyApp {
     }
 
     pub fn start_engine_scan(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.usync.scanning_engines = true;
+            lobby_web_bridge::send(serde_json::json!({
+                "kind": "engines_scan",
+                "root": self.downloads.root,
+            }));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let root = PathBuf::from(&self.downloads.root);
         let (tx, rx) = unbounded::<Vec<EngineInfo>>();
         std::thread::spawn(move || {
@@ -806,6 +822,7 @@ impl LobbyApp {
         });
         self.usync.engine_scan_rx = Some(rx);
         self.usync.scanning_engines = true;
+        }
     }
 
     pub fn load_unitsync(&mut self, path: String) {
@@ -888,6 +905,144 @@ impl LobbyApp {
             NetEvent::Error(e) => {
                 self.state.log_console(format!("network error: {e}"));
                 self.show_toast(e);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll_wasm_bridge(&mut self) {
+        for msg in lobby_web_bridge::poll_matching(&[
+            "download_progress",
+            "download_finished",
+            "download_failed",
+            "search_result",
+            "engines_list",
+            "game_launched",
+        ]) {
+            match msg.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+                "download_progress" => {
+                    if let (Some(id), Some(bytes)) = (
+                        msg.get("id").and_then(|v| v.as_u64()),
+                        msg.get("bytes").and_then(|v| v.as_u64()),
+                    ) {
+                        let total = msg.get("total").and_then(|v| v.as_u64());
+                        self.handle_download_msg(DownloadMsg::Progress { id, bytes, total });
+                    }
+                }
+                "download_finished" => {
+                    if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+                        let message = msg
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let refresh_map = msg
+                            .get("refresh_map")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let refresh_game = msg
+                            .get("refresh_game")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let refresh_engines = msg
+                            .get("refresh_engines")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        self.handle_download_msg(DownloadMsg::Finished {
+                            id,
+                            message,
+                            refresh_unitsync: false,
+                            refresh_engines,
+                            refresh_map,
+                            refresh_game,
+                        });
+                    }
+                }
+                "download_failed" => {
+                    if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+                        let error = msg
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("download failed")
+                            .to_string();
+                        self.handle_download_msg(DownloadMsg::Failed { id, error });
+                    }
+                }
+                "search_result" => {
+                    if let Some(token) = msg.get("token").and_then(|v| v.as_u64()) {
+                        if token == self.downloads.search.token {
+                            self.downloads.search.searching = false;
+                            self.downloads.search.rx = None;
+                            if let Some(items) = msg.get("items") {
+                                match serde_json::from_value::<Vec<SearchItem>>(items.clone()) {
+                                    Ok(list) => {
+                                        self.downloads.search.results = list;
+                                        self.downloads.search.error = None;
+                                    }
+                                    Err(e) => {
+                                        self.downloads.search.error = Some(format!(
+                                            "invalid search response: {e}"
+                                        ));
+                                    }
+                                }
+                            } else {
+                                self.downloads.search.error = msg
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                        }
+                    }
+                }
+                "engines_list" => {
+                    if let Ok(engines) = serde_json::from_value::<
+                        Vec<lobby_unitsync::EngineInfo>,
+                    >(msg.get("engines").cloned().unwrap_or_default())
+                    {
+                        self.usync.engines = engines;
+                        self.usync.scanning_engines = false;
+                        if self.usync.auto_load_unitsync
+                            && !self.usync.loaded
+                            && !self.usync.loading
+                        {
+                            if let Some(engine) = self
+                                .usync
+                                .engines
+                                .iter()
+                                .find(|e| e.unitsync_path.is_some())
+                                .cloned()
+                            {
+                                if let Some(path) = engine.unitsync_path {
+                                    self.usync.active_engine_dir = Some(engine.directory);
+                                    self.load_unitsync(path);
+                                }
+                            }
+                        }
+                    }
+                }
+                "game_launched" => {
+                    let ok = msg.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if ok {
+                        let pid = msg.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        self.game_pid = Some(pid);
+                        self.state.log_console(format!("game launched by native host (pid {pid})"));
+                        self.show_toast(format!("Game started (pid {pid})"));
+                        if self.state.logged_in {
+                            let username = self.state.username.clone();
+                            let mut st = self.state.my_status_bits();
+                            st.ingame = true;
+                            if let Some(u) = self.state.users.get_mut(&username) {
+                                u.status.ingame = true;
+                            }
+                            self.send_cmd(ClientCommand::MyStatus { status: st });
+                        }
+                    } else {
+                        self.game_pid = None;
+                        let error = msg.get("error").and_then(|v| v.as_str()).unwrap_or("launch failed");
+                        self.show_toast(format!("Failed to launch game: {error}"));
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1295,6 +1450,8 @@ impl LobbyApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        self.poll_wasm_bridge();
         // Network events
         let events = self.client.drain();
         for ev in events {
@@ -1822,6 +1979,13 @@ impl LobbyApp {
     }
 
     pub fn launch_game(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = self.launch_game_wasm();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let Some(cb) = self.state.current_battle.clone() else {
             self.show_toast("Not in a battle");
             return;
@@ -1922,6 +2086,56 @@ impl LobbyApp {
                 self.state.log_console(format!("game launch failed: {e}"));
             }
         }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn launch_game_wasm(&mut self) -> Result<(), String> {
+        let Some(cb) = self.state.current_battle.clone() else {
+            self.show_toast("Not in a battle");
+            return Ok(());
+        };
+        let Some(info) = self.state.battles.get(&cb.battle_id).cloned() else {
+            self.show_toast("Battle info is not available");
+            return Ok(());
+        };
+        if self.game_pid.is_some() {
+            self.show_toast("A game process is already running from this lobby");
+            return Ok(());
+        }
+        let Some(engine) = self
+            .usync
+            .engines
+            .iter()
+            .find(|e| e.version == info.version)
+            .cloned()
+        else {
+            self.show_toast(format!(
+                "Engine {} is not installed; download it or pick an installed engine",
+                info.version
+            ));
+            return Ok(());
+        };
+        let Some(exe) = engine
+            .executable_path
+            .clone()
+            .or_else(|| engine.headless_path.clone())
+        else {
+            self.show_toast("Detected engine has no spring executable");
+            return Ok(());
+        };
+        let script = build_start_script(&self.state, &self.battle_sides)?;
+        lobby_web_bridge::send(serde_json::json!({
+            "kind": "game_launch",
+            "root": self.downloads.root,
+            "executable": exe,
+            "script": script,
+            "engine_version": info.version,
+        }));
+        self.game_pid = Some(0);
+        self.state.log_console("requested native host to launch game");
+        self.show_toast("Launching game via native host");
+        Ok(())
     }
 
     fn handle_game_exit(&mut self, ev: GameExitMsg) {
@@ -1976,6 +2190,7 @@ impl LobbyApp {
 impl eframe::App for LobbyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
         self.process_control_commands(&ctx);
         self.poll_background(&ctx);
         self.top_bar(ui);

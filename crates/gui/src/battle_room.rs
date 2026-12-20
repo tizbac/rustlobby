@@ -689,7 +689,13 @@ impl LobbyApp {
                             .hint_text("Battle chat (/me action...)"),
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if self.battle_room.focus_chat_input {
+                        resp.request_focus();
+                        self.battle_room.focus_chat_input = false;
+                    }
                     if enter || ui.button("Send").clicked() {
+                        resp.request_focus();
+                        self.battle_room.focus_chat_input = true;
                         let text = std::mem::take(&mut self.battle_room.chat_input);
                         let trimmed = text.trim().to_string();
                         if !trimmed.is_empty() {

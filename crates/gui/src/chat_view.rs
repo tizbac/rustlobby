@@ -530,10 +530,13 @@ impl LobbyApp {
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let send = enter || ui.button("Send").clicked();
+            if self.chat.focus_input {
+                resp.request_focus();
+                self.chat.focus_input = false;
+            }
             if send {
-                if enter {
-                    resp.request_focus();
-                }
+                resp.request_focus();
+                self.chat.focus_input = true;
                 let text = std::mem::take(&mut self.chat.input);
                 let trimmed = text.trim().to_string();
                 if !trimmed.is_empty() {

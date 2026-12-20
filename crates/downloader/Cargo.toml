@@ -5,13 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 anyhow.workspace = true
 crossbeam-channel.workspace = true
 flate2.workspace = true
 md-5.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sevenz-rust2 = { version = "0.29.0", default-features = false, features = ["util"] }
 thiserror.workspace = true

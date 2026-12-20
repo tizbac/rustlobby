@@ -1,0 +1,9 @@
+{
+  "name": "com.rustlobby.bridge",
+  "description": "RustLobby native host bridge (lobby TCP, UnitSync, downloads, game launch)",
+  "path": "__NATIVE_HOST_PATH__",
+  "type": "stdio",
+  "allowed_extensions": [
+    "rustlobby@tizbac.github.io"
+  ]
+}

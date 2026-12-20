@@ -75,9 +75,26 @@ jobs:
           path: packaging/arch/*.pkg.tar.zst
           if-no-files-found: error
 
+
+  web:
+    name: Build WASM web app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WASM target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build web app and extension packages
+        run: ./packaging/build-web.sh
+      - name: Upload web bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustlobby-web
+          path: dist/rustlobby-web-*.zip
+          if-no-files-found: error
+
   release:
     name: Publish GitHub release
-    needs: [deb, arch]
+    needs: [deb, arch, web]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

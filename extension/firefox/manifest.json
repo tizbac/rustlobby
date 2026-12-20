@@ -1,0 +1,37 @@
+{
+  "manifest_version": 2,
+  "name": "RustLobby Bridge",
+  "version": "0.0.1",
+  "description": "Connects the RustLobby web app to the RustLobby native host (lobby TCP, UnitSync, downloads, game launch).",
+  "permissions": [
+    "nativeMessaging",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "rustlobby@tizbac.github.io",
+      "strict_min_version": "109.0"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

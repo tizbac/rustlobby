@@ -22,10 +22,17 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod engines;
+#[cfg(target_arch = "wasm32")]
+mod engines_wasm;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod worker;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use engines::{discover_engines, EngineInfo};
+#[cfg(target_arch = "wasm32")]
+pub use engines_wasm::{discover_engines, EngineInfo};
 
 /// One map as reported by unitsync.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -149,7 +156,7 @@ pub struct WorkerResponse {
 }
 
 /// Events sent from the worker manager thread to the UI.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UnitsyncEvent {
     Loaded(LoadedData),
     LoadFailed(String),
@@ -169,6 +176,9 @@ pub enum UnitsyncEvent {
     Error { op: String, message: String },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native_client {
+    use super::*;
 /// Handle to the out-of-process unitsync worker.
 #[derive(Clone)]
 pub struct UnitsyncClient {
@@ -820,3 +830,93 @@ fn op_name(op: &WorkerOp) -> &'static str {
         WorkerOp::RefreshGame { .. } => "refresh_game",
     }
 }
+
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_client::UnitsyncClient;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_client {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use super::{UnitsyncEvent, WorkerOp};
+
+    thread_local! {
+        static INBOX: RefCell<VecDeque<UnitsyncEvent>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    #[derive(Clone)]
+    pub struct UnitsyncClient;
+
+    fn poll_events() {
+        for msg in lobby_web_bridge::poll_matching(&["unitsync_event"]) {
+            if let Some(ev_val) = msg.get("event") {
+                if let Ok(ev) = serde_json::from_value::<UnitsyncEvent>(ev_val.clone()) {
+                    INBOX.with(|q| q.borrow_mut().push_back(ev));
+                }
+            }
+        }
+    }
+
+    impl UnitsyncClient {
+        pub fn spawn() -> Self {
+            lobby_web_bridge::init();
+            Self
+        }
+        fn send_op(&self, op: WorkerOp) {
+            if let Ok(op_val) = serde_json::to_value(&op) {
+                lobby_web_bridge::send(serde_json::json!({
+                    "kind": "unitsync_op",
+                    "worker_op": op_val,
+                }));
+            }
+        }
+        pub fn load(&self, path: impl Into<String>) {
+            // The extension/native host handles choosing the engine library;
+            // forward the path for display/debugging compatibility.
+            self.send_op(WorkerOp::Load { path: path.into() });
+        }
+        pub fn unload(&self) { self.send_op(WorkerOp::Unload); }
+        pub fn shutdown(&self) {}
+        pub fn ping(&self) { self.send_op(WorkerOp::Ping); }
+        pub fn list_maps(&self) { self.send_op(WorkerOp::ListMaps); }
+        pub fn list_games(&self) { self.send_op(WorkerOp::ListGames); }
+        pub fn map_info(&self, name: impl Into<String>) {
+            self.send_op(WorkerOp::MapInfo { name: name.into() });
+        }
+        pub fn map_preview(&self, name: impl Into<String>, mip_level: Option<i32>) {
+            self.send_op(WorkerOp::MapPreview { name: name.into(), mip_level });
+        }
+        pub fn map_layer(&self, name: impl Into<String>, kind: impl Into<String>) {
+            self.send_op(WorkerOp::MapLayer { name: name.into(), kind: kind.into() });
+        }
+        pub fn game_info(&self, name: impl Into<String>) {
+            self.send_op(WorkerOp::GameInfo { name: name.into() });
+        }
+        pub fn list_sides(&self, game: impl Into<String>) {
+            self.send_op(WorkerOp::ListSides { game: game.into() });
+        }
+        pub fn list_side_pictures(&self, game: impl Into<String>) {
+            self.send_op(WorkerOp::ListSidePictures { game: game.into() });
+        }
+        pub fn refresh_map(&self, name: impl Into<String>) {
+            self.send_op(WorkerOp::RefreshMap { name: name.into() });
+        }
+        pub fn refresh_game(&self, name: impl Into<String>) {
+            self.send_op(WorkerOp::RefreshGame { name: name.into() });
+        }
+        pub fn try_recv(&self) -> Result<UnitsyncEvent, crossbeam_channel::TryRecvError> {
+            poll_events();
+            INBOX.with(|q| q.borrow_mut().pop_front().ok_or(crossbeam_channel::TryRecvError::Empty))
+        }
+        pub fn drain(&self) -> Vec<UnitsyncEvent> {
+            poll_events();
+            INBOX.with(|q| q.borrow_mut().drain(..).collect())
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use wasm_client::UnitsyncClient;

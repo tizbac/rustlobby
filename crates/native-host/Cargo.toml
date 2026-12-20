@@ -1,0 +1,18 @@
+[package]
+name = "rustlobby-native-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustlobby-native-host"
+path = "src/main.rs"
+
+[dependencies]
+crossbeam-channel.workspace = true
+lobby-core = { path = "../core" }
+lobby-downloader = { path = "../downloader" }
+lobby-protocol = { path = "../protocol" }
+lobby-unitsync = { path = "../unitsync" }
+serde.workspace = true
+serde_json.workspace = true

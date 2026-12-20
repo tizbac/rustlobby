@@ -5,6 +5,8 @@ members = [
     "crates/downloader",
     "crates/core",
     "crates/gui",
+    "crates/web-bridge",
+    "crates/native-host",
 ]
 default-members = ["crates/gui"]
 resolver = "2"

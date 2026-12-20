@@ -5,11 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow.workspace = true
-base64.workspace = true
 crossbeam-channel.workspace = true
-libc.workspace = true
-libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+anyhow.workspace = true
+base64.workspace = true
+libc.workspace = true
+libloading.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+lobby-web-bridge = { path = "../web-bridge" }

@@ -1,21 +1,11 @@
 // Copyright (C) 2026 Tiziano Bacocco
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
-
-use crossbeam_channel::{unbounded, Receiver, Sender};
-use lobby_protocol::{encode_line, ClientCommand, LobbyProtocol, ServerMessage};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme};
+use lobby_protocol::{ClientCommand, ServerMessage};
+use serde::{Deserialize, Serialize};
 
 /// Events produced by the network thread and consumed by the lobby core/UI.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum NetEvent {
     Connected,
     Outgoing(ClientCommand),
@@ -24,6 +14,23 @@ pub enum NetEvent {
     Disconnected(String),
     Error(String),
 }
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop {
+    use std::io::{self, Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use crossbeam_channel::{unbounded, Receiver, Sender};
+    use lobby_protocol::{encode_line, ClientCommand, LobbyProtocol, ServerMessage};
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme};
+
+    use super::NetEvent;
+
 
 /// Insecure certificate verifier matching SkyLobby's behaviour: the Spring
 /// lobby protocol traditionally uses self-signed certificates and does not
@@ -597,3 +604,142 @@ fn network_thread(
     }
     let _ = stream.shutdown(Shutdown::Both);
 }
+
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop::LobbyClient;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crossbeam_channel::{
+        unbounded, Receiver, Sender, TryRecvError,
+    };
+    use lobby_protocol::{ClientCommand, LobbyProtocol};
+
+    use super::NetEvent;
+
+    thread_local! {
+        static INBOX: RefCell<VecDeque<NetEvent>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    pub struct LobbyClient {
+        protocol: Arc<dyn LobbyProtocol>,
+        events_tx: Sender<NetEvent>,
+        events_rx: Receiver<NetEvent>,
+        connected: Arc<AtomicBool>,
+        active: Arc<AtomicBool>,
+        starttls: Option<String>,
+    }
+
+    fn poll_bridge_events(connected: &Arc<AtomicBool>, active: &Arc<AtomicBool>) {
+        for msg in lobby_web_bridge::poll_matching(&["lobby_event"]) {
+            let kind = msg.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            if kind != "lobby_event" {
+                continue;
+            }
+            if let Some(ev_val) = msg.get("event") {
+                if let Ok(ev) = serde_json::from_value::<NetEvent>(ev_val.clone()) {
+                    match &ev {
+                        NetEvent::Connected => connected.store(true, Ordering::Relaxed),
+                        NetEvent::Disconnected(_) => {
+                            connected.store(false, Ordering::Relaxed);
+                            active.store(false, Ordering::Relaxed);
+                        }
+                        _ => {}
+                    }
+                    INBOX.with(|q| q.borrow_mut().push_back(ev));
+                }
+            }
+        }
+    }
+
+    impl LobbyClient {
+        pub fn new(protocol: Arc<dyn LobbyProtocol>) -> Self {
+            lobby_web_bridge::init();
+            let (events_tx, events_rx) = unbounded();
+            Self {
+                protocol,
+                events_tx,
+                events_rx,
+                connected: Arc::new(AtomicBool::new(false)),
+                active: Arc::new(AtomicBool::new(false)),
+                starttls: Some("STLS".into()),
+            }
+        }
+        pub fn protocol(&self) -> Arc<dyn LobbyProtocol> {
+            self.protocol.clone()
+        }
+        pub fn set_starttls(&mut self, command: Option<String>) {
+            self.starttls = command;
+        }
+        pub fn is_connected(&self) -> bool {
+            poll_bridge_events(&self.connected, &self.active);
+            self.connected.load(Ordering::Relaxed)
+        }
+        pub fn is_active(&self) -> bool {
+            poll_bridge_events(&self.connected, &self.active);
+            self.active.load(Ordering::Relaxed)
+        }
+        pub fn connect(
+            &mut self,
+            host: String,
+            port: u16,
+            initial: Vec<ClientCommand>,
+        ) -> Result<(), String> {
+            if self.active.load(Ordering::Relaxed) {
+                return Err("already connected".into());
+            }
+            self.active.store(true, Ordering::Relaxed);
+            self.connected.store(false, Ordering::Relaxed);
+            let initial: Vec<serde_json::Value> = initial
+                .iter()
+                .filter_map(|c| serde_json::to_value(c).ok())
+                .collect();
+            lobby_web_bridge::send(serde_json::json!({
+                "kind": "lobby_connect",
+                "host": host,
+                "port": port,
+                "initial": initial,
+                "starttls": self.starttls,
+            }));
+            Ok(())
+        }
+        pub fn disconnect(&mut self, reason: Option<String>) {
+            lobby_web_bridge::send(serde_json::json!({
+                "kind": "lobby_disconnect",
+                "reason": reason,
+            }));
+            self.connected.store(false, Ordering::Relaxed);
+            self.active.store(false, Ordering::Relaxed);
+        }
+        pub fn send(&mut self, cmd: ClientCommand) -> Result<(), String> {
+            poll_bridge_events(&self.connected, &self.active);
+            if !self.active.load(Ordering::Relaxed) {
+                return Err("not connected to a server".into());
+            }
+            let command = serde_json::to_value(&cmd).map_err(|e| e.to_string())?;
+            lobby_web_bridge::send(serde_json::json!({
+                "kind": "lobby_send",
+                "command": command,
+            }));
+            Ok(())
+        }
+        pub fn try_recv(&self) -> Result<NetEvent, TryRecvError> {
+            poll_bridge_events(&self.connected, &self.active);
+            INBOX.with(|q| q.borrow_mut().pop_front().ok_or(TryRecvError::Empty))
+        }
+        pub fn drain(&self) -> Vec<NetEvent> {
+            poll_bridge_events(&self.connected, &self.active);
+            INBOX.with(|q| q.borrow_mut().drain(..).collect())
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use wasm::LobbyClient;

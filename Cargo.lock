@@ -1907,8 +1907,10 @@ dependencies = [
  "crossbeam-channel",
  "libc",
  "lobby-protocol",
+ "lobby-web-bridge",
  "rustls",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -1948,9 +1950,20 @@ dependencies = [
  "crossbeam-channel",
  "libc",
  "libloading",
+ "lobby-web-bridge",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "lobby-web-bridge"
+version = "0.0.1"
+dependencies = [
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -3000,6 +3013,19 @@ dependencies = [
  "serde",
  "serde_json",
  "winit",
+]
+
+[[package]]
+name = "rustlobby-native-host"
+version = "0.0.1"
+dependencies = [
+ "crossbeam-channel",
+ "lobby-core",
+ "lobby-downloader",
+ "lobby-protocol",
+ "lobby-unitsync",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

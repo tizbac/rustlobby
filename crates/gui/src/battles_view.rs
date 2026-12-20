@@ -119,7 +119,7 @@ impl LobbyApp {
         if !self.usync.loaded && self.usync.maps.is_empty() {
             ui.label(
                 RichText::new(
-                    "Tip: load UnitSync in the UnitSync tab to pick maps/games and checksums for hosting.",
+                    "Tip: load maps and games in Maps & Games to pick them for hosting.",
                 )
                 .italics()
                 .color(Color32::from_rgb(150, 165, 190)),
@@ -584,7 +584,7 @@ impl LobbyApp {
                             egui::TextEdit::singleline(&mut form.map_hash)
                                 .desired_width(140.0),
                         );
-                        ui.label("(from unitsync, signed int)");
+                        ui.label("(signed integer)");
                         ui.end_row();
 
                         ui.label("Game / mod");
@@ -600,7 +600,7 @@ impl LobbyApp {
                             egui::TextEdit::singleline(&mut form.mod_hash)
                                 .desired_width(140.0),
                         );
-                        ui.label("(from unitsync, signed int, not 0)");
+                        ui.label("(signed integer, not 0)");
                         ui.end_row();
 
                         ui.label("Engine");
@@ -616,9 +616,9 @@ impl LobbyApp {
                                 .desired_width(220.0),
                         );
                         ui.label(format!(
-                            "Loaded UnitSync: {}",
+                            "Game data: {}",
                             if unitsync_version.is_empty() {
-                                "(none)"
+                                "(not loaded)"
                             } else {
                                 &unitsync_version
                             }
@@ -680,15 +680,10 @@ impl LobbyApp {
                         } else {
                             form.map_name.clone()
                         });
-                        ui.label(
-                            RichText::new("Preview is provided by the isolated UnitSync worker.")
-                                .size(10.0)
-                                .weak(),
-                        );
                     });
                 });
                 ui.separator();
-                ui.label(RichText::new("Pick map from UnitSync").strong());
+                ui.label(RichText::new("Pick map").strong());
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut form.map_filter)
@@ -730,7 +725,7 @@ impl LobbyApp {
                     });
 
                 ui.separator();
-                ui.label(RichText::new("Pick game/mod from UnitSync").strong());
+                ui.label(RichText::new("Pick game / mod").strong());
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut form.mod_filter)
@@ -805,7 +800,7 @@ impl LobbyApp {
                                         }
                                         if let Some(p) = &e.unitsync_path {
                                             if ui
-                                                .small_button("Use + Load UnitSync")
+                                                .small_button("Use + Load")
                                                 .on_hover_text(p)
                                                 .clicked()
                                             {
@@ -881,7 +876,7 @@ impl LobbyApp {
     }
 }
 
-fn build_open_battle_command(form: &HostBattleForm) -> Result<ClientCommand, String> {
+pub(crate) fn build_open_battle_command(form: &HostBattleForm) -> Result<ClientCommand, String> {
     let title = form.title.trim();
     let map_name = form.map_name.trim();
     let mod_name = form.mod_name.trim();
@@ -913,10 +908,10 @@ fn build_open_battle_command(form: &HostBattleForm) -> Result<ClientCommand, Str
         .parse()
         .map_err(|_| "Mod hash must be a signed 32-bit integer".to_string())?;
     if mod_hash == 0 {
-        return Err("Mod hash is 0; pick a game from UnitSync or enter its checksum".into());
+        return Err("Mod hash is 0; pick a game from the list or enter its checksum".into());
     }
     if map_hash == 0 {
-        return Err("Map hash is 0; pick a map from UnitSync or enter its checksum".into());
+        return Err("Map hash is 0; pick a map from the list or enter its checksum".into());
     }
     let port: u16 = form
         .port

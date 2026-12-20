@@ -13,7 +13,7 @@ impl LobbyApp {
             ui.add_space(30.0);
             ui.heading("RustLobby");
             ui.label(
-                RichText::new("Spring RTS lobby • UnitSync isolated • direct downloads")
+                RichText::new("Spring RTS lobby")
                     .color(Color32::from_rgb(150, 165, 190)),
             );
             ui.add_space(16.0);
@@ -133,7 +133,7 @@ impl LobbyApp {
                 });
             ui.add_space(12.0);
             ui.label(
-                RichText::new("Tip: UnitSync and Downloads work before logging in.")
+                RichText::new("Tip: maps, games and engines can be set up before logging in.")
                     .size(11.0)
                     .color(Color32::from_rgb(120, 132, 155)),
             );
@@ -146,7 +146,7 @@ impl LobbyApp {
         });
     }
 
-    fn submit_login(&mut self) {
+    pub(crate) fn submit_login(&mut self) {
         let host = self.login_host.trim().to_string();
         let port: u16 = match self.login_port.trim().parse() {
             Ok(p) => p,
@@ -384,10 +384,11 @@ impl LobbyApp {
                 .map(|ch| (ch.topic.clone(), ch.topic_user.clone()))
                 .unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Topic:").strong());
+                ui.label(RichText::new("Topic:").monospace().strong());
                 if !topic_user.is_empty() {
                     ui.label(
                         RichText::new(format!("set by {topic_user}"))
+                            .monospace()
                             .italics()
                             .color(Color32::from_rgb(130, 140, 160)),
                     );
@@ -400,7 +401,14 @@ impl LobbyApp {
                         .color(Color32::from_rgb(130, 140, 160)),
                 );
             } else {
-                ui.add(egui::Label::new(RichText::new(&topic).color(Color32::from_rgb(200, 210, 225))).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&topic)
+                            .monospace()
+                            .color(Color32::from_rgb(200, 210, 225)),
+                    )
+                    .wrap(),
+                );
             }
             ui.separator();
         } else if let ChatTarget::Private(user) = &target {

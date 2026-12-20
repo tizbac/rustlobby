@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Color32, RichText};
+use egui::Color32;
 use lobby_core::{parse_irc, strip_irc, ChatKind, ChatLine, IRC_PALETTE};
 use lobby_protocol::StartRect;
 
@@ -109,16 +109,29 @@ pub fn format_bytes(n: u64) -> String {
     }
 }
 
-pub fn render_irc_text(ui: &mut egui::Ui, text: &str, base_color: Color32, use_irc_colors: bool) {
+fn push_irc_to_job(
+    job: &mut egui::text::LayoutJob,
+    text: &str,
+    base_color: Color32,
+    use_irc_colors: bool,
+    font_id: &egui::FontId,
+) {
     if !use_irc_colors {
-        ui.label(RichText::new(strip_irc(text)).monospace().color(base_color));
+        job.append(
+            &strip_irc(text),
+            0.0,
+            egui::text::TextFormat {
+                font_id: font_id.clone(),
+                color: base_color,
+                ..Default::default()
+            },
+        );
         return;
     }
     let spans = parse_irc(text);
     if spans.is_empty() {
         return;
     }
-    ui.spacing_mut().item_spacing.x = 0.0;
     for span in spans {
         let mut fg = span.fg.map(palette_color).unwrap_or(base_color);
         let mut bg = span.bg.map(palette_color);
@@ -127,27 +140,27 @@ pub fn render_irc_text(ui: &mut egui::Ui, text: &str, base_color: Color32, use_i
             fg = bg.unwrap_or(Color32::from_rgb(12, 16, 24));
             bg = Some(old_fg);
         }
-        let mut rich = RichText::new(span.text).monospace().color(fg);
-        if span.bold {
-            rich = rich.strong();
-        }
-        if span.italic {
-            rich = rich.italics();
-        }
+        let mut fmt = egui::text::TextFormat {
+            font_id: font_id.clone(),
+            color: fg,
+            italics: span.italic,
+            ..Default::default()
+        };
         if span.underline {
-            rich = rich.underline();
+            fmt.underline = egui::Stroke::new(1.0, fg);
         }
         if span.strikethrough {
-            rich = rich.strikethrough();
+            fmt.strikethrough = egui::Stroke::new(1.0, fg);
         }
         if let Some(bg) = bg {
-            rich = rich.background_color(bg);
+            fmt.background = bg;
         }
-        ui.label(rich);
+        job.append(&span.text, 0.0, fmt);
     }
 }
 
-/// Render one chat line with timestamp, colored username and IRC formatting.
+/// Render one chat line as a single wrapped monospace text layout with
+/// timestamp, colored username and IRC formatting.
 pub fn draw_chat_line(
     ui: &mut egui::Ui,
     line: &ChatLine,
@@ -155,78 +168,109 @@ pub fn draw_chat_line(
     use_irc_colors: bool,
     team_color: Option<i32>,
 ) {
+    let base_font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Monospace)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::monospace(12.0));
+    let ts_font = egui::FontId::monospace((base_font.size - 1.0).max(9.0));
     let ts = line.timestamp.format("%H:%M:%S").to_string();
     let muted = Color32::from_rgb(130, 140, 160);
     let base_text = Color32::from_rgb(225, 228, 234);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(format!("[{ts}]"))
-                .monospace()
-                .size(11.0)
-                .color(Color32::from_rgb(98, 108, 128)),
-        );
-        match line.kind {
-            ChatKind::Join => {
-                let who = line.username.as_deref().unwrap_or("");
-                ui.label(
-                    RichText::new(format!("* {who} has joined"))
-                        .monospace()
-                        .italics()
-                        .color(Color32::from_rgb(100, 175, 120)),
-                );
-            }
-            ChatKind::Leave => {
-                let who = line.username.as_deref().unwrap_or("");
-                let suffix = if line.text.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", line.text)
-                };
-                ui.label(
-                    RichText::new(format!("* {who} has left{suffix}"))
-                        .monospace()
-                        .italics()
-                        .color(Color32::from_rgb(180, 120, 115)),
-                );
-            }
-            ChatKind::Info => {
-                ui.label(RichText::new(&line.text).monospace().italics().color(muted));
-            }
-            ChatKind::Error => {
-                ui.label(
-                    RichText::new(&line.text)
-                        .monospace()
-                        .strong()
-                        .color(Color32::from_rgb(245, 100, 100)),
-                );
-            }
-            ChatKind::Server => {
-                ui.label(
-                    RichText::new(&line.text)
-                        .monospace()
-                        .color(Color32::from_rgb(240, 180, 80)),
-                );
-            }
-            ChatKind::Normal | ChatKind::Battle | ChatKind::Private | ChatKind::Action => {
-                let who = line.username.as_deref().unwrap_or("");
-                let is_me = !my_username.is_empty() && who.eq_ignore_ascii_case(my_username);
-                let name_color = user_name_color(who, is_me, team_color);
-                if line.kind == ChatKind::Action {
-                    ui.label(RichText::new(format!("* {who}")).monospace().strong().color(name_color));
-                    ui.label(RichText::new("").monospace().color(base_text));
-                } else {
-                    ui.label(RichText::new(format!("{who}:")).monospace().strong().color(name_color));
-                }
-                let text_color = if is_me {
-                    Color32::from_rgb(205, 220, 245)
-                } else {
-                    base_text
-                };
-                render_irc_text(ui, &line.text, text_color, use_irc_colors);
-            }
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = ui.available_width().max(60.0);
+
+    // Timestamp.
+    job.append(
+        &format!("[{ts}] "),
+        0.0,
+        egui::text::TextFormat {
+            font_id: ts_font,
+            color: Color32::from_rgb(98, 108, 128),
+            ..Default::default()
+        },
+    );
+
+    let plain = |text: &str, color: Color32, italic: bool| {
+        let mut fmt = egui::text::TextFormat {
+            font_id: base_font.clone(),
+            color,
+            ..Default::default()
+        };
+        fmt.italics = italic;
+        (text.to_string(), fmt)
+    };
+
+    match line.kind {
+        ChatKind::Join => {
+            let who = line.username.as_deref().unwrap_or("");
+            let (t, f) = plain(
+                &format!("* {who} has joined"),
+                Color32::from_rgb(100, 175, 120),
+                true,
+            );
+            job.append(&t, 0.0, f);
         }
-    });
+        ChatKind::Leave => {
+            let who = line.username.as_deref().unwrap_or("");
+            let suffix = if line.text.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", line.text)
+            };
+            let (t, f) = plain(
+                &format!("* {who} has left{suffix}"),
+                Color32::from_rgb(180, 120, 115),
+                true,
+            );
+            job.append(&t, 0.0, f);
+        }
+        ChatKind::Info => {
+            let (t, f) = plain(&line.text, muted, true);
+            job.append(&t, 0.0, f);
+        }
+        ChatKind::Error => {
+            let (t, f) = plain(&line.text, Color32::from_rgb(245, 100, 100), false);
+            job.append(&t, 0.0, f);
+        }
+        ChatKind::Server => {
+            let (t, f) = plain(&line.text, Color32::from_rgb(240, 180, 80), false);
+            job.append(&t, 0.0, f);
+        }
+        ChatKind::Normal | ChatKind::Battle | ChatKind::Private | ChatKind::Action => {
+            let who = line.username.as_deref().unwrap_or("");
+            let is_me = !my_username.is_empty() && who.eq_ignore_ascii_case(my_username);
+            let name_color = user_name_color(who, is_me, team_color);
+            let prefix = if line.kind == ChatKind::Action {
+                format!("* {who} ")
+            } else {
+                format!("{who}: ")
+            };
+            job.append(
+                &prefix,
+                0.0,
+                egui::text::TextFormat {
+                    font_id: base_font.clone(),
+                    color: name_color,
+                    ..Default::default()
+                },
+            );
+            let text_color = if is_me {
+                Color32::from_rgb(205, 220, 245)
+            } else {
+                base_text
+            };
+            push_irc_to_job(
+                &mut job,
+                &line.text,
+                text_color,
+                use_irc_colors,
+                &base_font,
+            );
+        }
+    }
+    ui.add(egui::Label::new(job).wrap());
 }
 
 pub fn is_archive_filename(name: &str) -> bool {

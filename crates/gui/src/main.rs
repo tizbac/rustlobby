@@ -6,6 +6,7 @@ mod battle_room;
 mod battles_view;
 mod chat_view;
 mod console_view;
+mod control;
 mod downloads_view;
 mod settings;
 mod unitsync_view;

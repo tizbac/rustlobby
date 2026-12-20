@@ -412,6 +412,7 @@ pub struct LobbyApp {
     pub map_height_raw: HashMap<String, HeightmapRaw>,
     pub auto_download_started: HashSet<String>,
     pub resource_downloads_running: HashSet<String>,
+    pub control: Option<crate::control::ControlServer>,
 }
 
 impl LobbyApp {
@@ -496,6 +497,7 @@ impl LobbyApp {
             map_height_raw: HashMap::new(),
             auto_download_started: HashSet::new(),
             resource_downloads_running: HashSet::new(),
+            control: crate::control::ControlServer::maybe_start(),
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -796,7 +798,7 @@ impl LobbyApp {
                 self.usync.loading = false;
                 self.usync.status = format!("Load failed: {e}");
                 self.state.log_console(format!("unitsync load failed: {e}"));
-                self.show_toast(format!("UnitSync load failed: {e}"));
+                self.show_toast(format!("Failed to load game data: {e}"));
             }
             UnitsyncEvent::Maps(maps) => {
                 self.usync.maps = maps;
@@ -946,14 +948,14 @@ impl LobbyApp {
                 self.usync.loading = false;
                 self.usync.maps.clear();
                 self.usync.games.clear();
-                self.usync.status = "UnitSync unloaded".into();
+                self.usync.status = "Unloaded".into();
             }
             UnitsyncEvent::Crashed(msg) => {
                 self.usync.loaded = false;
                 self.usync.loading = false;
-                self.usync.status = format!("UnitSync worker crashed: {msg}");
+                self.usync.status = format!("Game data crash: {msg}");
                 self.state.log_console(format!("unitsync worker crashed: {msg}"));
-                self.show_toast(format!("UnitSync worker crashed (lobby is safe): {msg}"));
+                self.show_toast(format!("Game data crashed and was reloaded: {msg}"));
             }
             UnitsyncEvent::Error { op, message } => {
                 self.state
@@ -972,8 +974,8 @@ impl LobbyApp {
                 if op == "load" {
                     self.usync.loading = false;
                     self.usync.loaded = false;
-                    self.usync.status = format!("UnitSync error: {message}");
-                    self.show_toast(format!("UnitSync {op}: {message}"));
+                    self.usync.status = format!("Game data error: {message}");
+                    self.show_toast(format!("Game data error: {message}"));
                 }
             }
         }
@@ -1272,7 +1274,7 @@ impl LobbyApp {
                     (MainTab::Battles, "Battles"),
                     (MainTab::BattleRoom, "Battle Room"),
                     (MainTab::Downloads, "Downloads"),
-                    (MainTab::Unitsync, "UnitSync"),
+                    (MainTab::Unitsync, "Maps & Games"),
                     (MainTab::Console, "Console"),
                 ];
                 for (tab, label) in tabs {
@@ -1570,6 +1572,7 @@ impl LobbyApp {
 impl eframe::App for LobbyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.process_control_commands(&ctx);
         self.poll_background(&ctx);
         self.top_bar(ui);
         self.side_bar(ui);

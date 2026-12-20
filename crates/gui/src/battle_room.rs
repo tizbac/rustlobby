@@ -142,7 +142,7 @@ impl LobbyApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Resources:").strong());
             if !self.usync.loaded {
-                ui.label("UnitSync not loaded");
+                ui.label("Game data not loaded");
             } else {
                 ui.label(
                     RichText::new(if map_installed { "map OK" } else { "map missing" })
@@ -220,18 +220,9 @@ impl LobbyApp {
             .map(|(name, m)| (name.clone(), m.team_color))
             .collect();
         egui::Panel::bottom("battle_room_chat_panel")
-            .resizable(true)
-            .default_size(140.0)
-            .min_size(90.0)
+            .exact_size(190.0)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Battle chat").strong());
-                    ui.label(
-                        RichText::new("SAYBATTLE / SAYBATTLEEX")
-                            .size(10.0)
-                            .weak(),
-                    );
-                });
+                ui.label(RichText::new("Battle chat").strong());
                 let input_h = 30.0;
                 let scroll_h = (ui.available_height() - input_h - 4.0).max(36.0);
                 scroll_chat(
@@ -430,7 +421,7 @@ impl LobbyApp {
                                 );
                             }
                             ui.label(
-                                RichText::new("Heightmap (min..max normalized to grayscale)")
+                                RichText::new("Heightmap")
                                     .size(10.0)
                                     .weak(),
                             );
@@ -450,7 +441,7 @@ impl LobbyApp {
                                 );
                             }
                             ui.label(
-                                RichText::new("Metalmap (warm = more metal)")
+                                RichText::new("Metalmap")
                                     .size(10.0)
                                     .weak(),
                             );
@@ -483,12 +474,12 @@ impl LobbyApp {
                     }
                 },
             );
-            ui.separator();
+            ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new(format!("Map: {}", info.map)).strong());
                 if !self.usync.loaded {
                     ui.label(
-                        RichText::new("Load UnitSync to fetch map previews and layers.")
+                        RichText::new("Load maps and games to fetch map previews.")
                             .italics()
                             .color(Color32::from_rgb(150, 165, 190)),
                     );
@@ -563,9 +554,7 @@ impl LobbyApp {
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(
-                        "Tabs: Map (minimap + start boxes), Height, Metal, 3D (heightmap + minimap texture).",
-                    )
+                    RichText::new("Tabs: Map, Height, Metal, 3D.")
                     .size(10.0)
                     .weak(),
                 );
@@ -742,7 +731,7 @@ impl LobbyApp {
             });
             ui.separator();
             egui::ScrollArea::vertical()
-                .max_height(170.0)
+                .max_height(200.0)
                 .id_salt("battle_members_scroll")
                 .show(ui, |ui| {
                     egui::Grid::new("battle_members_grid")

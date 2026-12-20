@@ -187,3 +187,29 @@ worker spawning), so a Windows port mainly needs:
 - Game launching writes a standard Spring start script and starts the engine as
   a detached process; it relies on the engine being installed and detected.
   Replays/spectating and in-game sync status automation are future work.
+
+## UI control socket (testing, opt-in)
+
+The GUI can expose a local line-delimited JSON control socket for automated UI
+tests. It is **disabled by default**; enable it explicitly:
+
+```bash
+RUSTLOBBY_CONTROL_PORT=18250 rustlobby
+```
+
+It listens on `127.0.0.1:<port>` only (no authentication — use only on a trusted
+local machine/test environment). Commands are newline-delimited JSON, one
+response line per command:
+
+```bash
+echo '{"cmd":"ping"}' | nc 127.0.0.1 18250
+echo '{"cmd":"login","host":"127.0.0.1","port":"18200","username":"admin","password":"secret"}' | nc 127.0.0.1 18250
+echo '{"cmd":"state"}' | nc 127.0.0.1 18250
+```
+
+Supported commands: `ping`, `state` (full semantic UI state snapshot),
+`tab` (`chat|battles|battle_room|downloads|unitsync|console`), `login`,
+`logout`, `chat_tab`, `chat`, `open_host_form`, `close_host_form`,
+`host_battle`, `join_battle`, `leave_battle`, `select_battle`,
+`download_map`, `download_game`, `set_ui`, `quit`.
+

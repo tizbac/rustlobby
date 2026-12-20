@@ -7,18 +7,11 @@ use crate::app::LobbyApp;
 
 impl LobbyApp {
     pub fn unitsync_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading("UnitSync (isolated worker process)");
-        ui.label(
-            RichText::new(
-                "libunitsync.so is loaded in a separate worker process and queried via JSON lines over stdin/stdout. If it crashes, the lobby survives and the worker is restarted automatically.",
-            )
-            .size(11.0)
-            .weak(),
-        );
+        ui.heading("Maps, games & engines");
         ui.separator();
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("unitsync library");
+            ui.label("Engine library:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.usync.path)
                     .desired_width(420.0)
@@ -36,9 +29,6 @@ impl LobbyApp {
                 self.usync.loaded = false;
                 self.usync.status = "Unloading...".into();
                 self.unitsync.unload();
-            }
-            if ui.button("Ping worker").clicked() {
-                self.unitsync.ping();
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -58,7 +48,7 @@ impl LobbyApp {
             }
         });
         ui.label(format!("Spring root: {}", self.downloads.root));
-        ui.label(format!("Loaded version: {}", if self.usync.version.is_empty() { "(none)" } else { &self.usync.version }));
+        ui.label(format!("Game data version: {}", if self.usync.version.is_empty() { "(not loaded)" } else { &self.usync.version }));
         ui.label(format!("Writable data dir: {}", if self.usync.data_dir.is_empty() { "(unknown)" } else { &self.usync.data_dir }));
         ui.separator();
 

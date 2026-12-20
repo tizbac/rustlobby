@@ -40,6 +40,9 @@ pub fn setup_style(ctx: &egui::Context) {
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 64, 86);
     visuals.widgets.active.bg_fill = Color32::from_rgb(66, 102, 150);
     visuals.selection.bg_fill = Color32::from_rgb(54, 103, 164);
+    // RustLobby uses a fixed dark theme regardless of the OS/browser theme.
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
     ctx.set_visuals(visuals);
     ctx.global_style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(6.0, 5.0);

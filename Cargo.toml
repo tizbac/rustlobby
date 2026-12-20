@@ -19,7 +19,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "wasm-bindgen"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
 crossbeam-channel = "0.5.17"
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }

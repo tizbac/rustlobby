@@ -106,6 +106,7 @@ jobs:
           Copy-Item packaging/icons/rustlobby.ico dist\msi\
           $sourceDir = (Resolve-Path dist\msi).Path
           wix build packaging/windows/RustLobby.wxs -arch x64 `
+            -acceptEula wix7 `
             -d Version=$version -d SourceDir="$sourceDir" `
             -o "dist/RustLobby-$version-x64.msi"
       - name: Upload Windows build

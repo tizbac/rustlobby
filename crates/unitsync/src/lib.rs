@@ -78,6 +78,11 @@ pub struct MapLayer {
     pub rgb565_b64: String,
     /// Optional raw 16-bit data (heightmap), base64 little-endian u16.
     pub raw16_b64: Option<String>,
+    /// Map min/max height in Spring world units (height layer only).
+    #[serde(default)]
+    pub min_height: f32,
+    #[serde(default)]
+    pub max_height: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

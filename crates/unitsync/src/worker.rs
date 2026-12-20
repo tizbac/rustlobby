@@ -52,6 +52,8 @@ type GetMinimapFn = unsafe extern "C" fn(*const c_char, i32) -> *mut u16;
 type GetInfoMapSizeFn =
     unsafe extern "C" fn(*const c_char, *const c_char, *mut i32, *mut i32) -> i32;
 type GetInfoMapFn = unsafe extern "C" fn(*const c_char, *const c_char, *mut u8, i32) -> i32;
+type GetMapMinHeightFn = unsafe extern "C" fn(*const c_char) -> f32;
+type GetMapMaxHeightFn = unsafe extern "C" fn(*const c_char) -> f32;
 type OpenFileVfsFn = unsafe extern "C" fn(*const c_char) -> i32;
 type CloseFileVfsFn = unsafe extern "C" fn(i32);
 type ReadFileVfsFn = unsafe extern "C" fn(i32, *mut u8, i32) -> i32;
@@ -463,6 +465,8 @@ impl UnitSyncLib {
         let count = w * h;
         let mut rgb565: Vec<u16> = Vec::with_capacity(count);
         let mut raw16_b64 = None;
+        let mut min_height = 0.0f32;
+        let mut max_height = 0.0f32;
         if kind == "height" {
             let mut buf = vec![0u8; count * 2];
             let read = unsafe {
@@ -476,6 +480,15 @@ impl UnitSyncLib {
                 .flat_map(|c| u16::from_le_bytes([c[0], c[1]]).to_le_bytes())
                 .collect();
             raw16_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
+            if let (Some(min_fn), Some(max_fn)) = (
+                self.get_optional::<GetMapMinHeightFn>(b"GetMapMinHeight\0"),
+                self.get_optional::<GetMapMaxHeightFn>(b"GetMapMaxHeight\0"),
+            ) {
+                unsafe {
+                    min_height = min_fn(cname.as_ptr());
+                    max_height = max_fn(cname.as_ptr());
+                }
+            }
             let mut vals = Vec::with_capacity(count);
             let mut min_v = u16::MAX;
             let mut max_v = 0u16;
@@ -516,6 +529,8 @@ impl UnitSyncLib {
             height: h as u32,
             rgb565_b64: base64::engine::general_purpose::STANDARD.encode(&color_bytes),
             raw16_b64,
+            min_height,
+            max_height,
         })
     }
 

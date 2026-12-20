@@ -474,6 +474,8 @@ pub struct HeightmapRaw {
     pub height: u32,
     /// Raw little-endian u16 height samples.
     pub values: Vec<u16>,
+    pub min_height: f32,
+    pub max_height: f32,
 }
 
 pub struct LobbyApp {
@@ -1226,6 +1228,8 @@ impl LobbyApp {
                                                 width: layer.width,
                                                 height: layer.height,
                                                 values,
+                                                min_height: layer.min_height,
+                                                max_height: layer.max_height,
                                             },
                                         );
                                     }

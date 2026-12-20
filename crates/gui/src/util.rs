@@ -689,9 +689,39 @@ pub fn draw_terrain_3d(
     let height_scale = 0.62;
     let ln = (-0.45f32 * -0.45 + 0.78 * 0.78 + 0.43 * 0.43).sqrt();
     let light = (-0.45 / ln, 0.78 / ln, 0.43 / ln);
+    // Spring's water plane is hard-coded at world height 0. Only maps whose
+    // terrain actually dips below zero have water; maps entirely at/above
+    // zero (or with unknown height range) get no water layer at all.
+    let water_level = if hm.min_height < 0.0 && hm.max_height > hm.min_height {
+        let span = hm.max_height - hm.min_height;
+        // Heightmap samples are normally in [0, 65535] mapped across
+        // [min_height, max_height]; convert world height 0 to that sample
+        // space, then to the normalized display range used by `heights`.
+        let water_sample = (-hm.min_height / span) * (u16::MAX as f32);
+        let w = (water_sample - min_h as f32) / range;
+        if w >= 0.0 && hm.max_height > 0.0 {
+            Some(w.clamp(0.0, 1.0))
+        } else if hm.max_height <= 0.0 {
+            // Entire map is below the water plane.
+            Some(1.0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let project = |x: f32, z: f32, y: f32| -> (egui::Pos2, f32) {
+        let x1 = x * cy - z * sy;
+        let z1 = x * sy + z * cy;
+        let y2 = y * cp - z1 * sp;
+        let z2 = y * sp + z1 * cp;
+        (center + egui::vec2(x1 * scale, -y2 * scale), z2)
+    };
 
     let mut grid: Vec<(egui::Pos2, f32, egui::Pos2)> = Vec::with_capacity((n + 1) * (n + 1));
     let mut heights = Vec::with_capacity((n + 1) * (n + 1));
+    let mut xzs: Vec<(f32, f32)> = Vec::with_capacity((n + 1) * (n + 1));
     for j in 0..=n {
         let v = j as f32 / n as f32;
         for i in 0..=n {
@@ -700,12 +730,8 @@ pub fn draw_terrain_3d(
             heights.push(hn);
             let x = (u * 2.0 - 1.0) * half_w;
             let z = (v * 2.0 - 1.0) * half_h;
-            let y = hn * height_scale;
-            let x1 = x * cy - z * sy;
-            let z1 = x * sy + z * cy;
-            let y2 = y * cp - z1 * sp;
-            let z2 = y * sp + z1 * cp;
-            let pos = center + egui::vec2(x1 * scale, -y2 * scale);
+            xzs.push((x, z));
+            let (pos, z2) = project(x, z, hn * height_scale);
             grid.push((pos, z2, egui::pos2(u, v)));
         }
     }
@@ -732,7 +758,7 @@ pub fn draw_terrain_3d(
     let mut mesh = egui::Mesh::with_texture(preview.texture.id());
     mesh.reserve_vertices(n * n * 4);
     mesh.reserve_triangles(n * n * 2);
-    for cell in cells {
+    for cell in &cells {
         let i = cell.i;
         let j = cell.j;
         let idx = |i: usize, j: usize| j * width + i;
@@ -752,7 +778,19 @@ pub fn draw_terrain_3d(
         let dot = normal.0 * light.0 + normal.1 * light.1 + normal.2 * light.2;
         let shade = (0.42f32 + 0.58 * dot.max(0.0)).clamp(0.25, 1.0);
         let shade_u8 = (255.0f32 * shade).min(255.0) as u8;
-        let col = Color32::from_rgb(shade_u8, shade_u8, shade_u8);
+        let underwater = water_level.is_some_and(|w| (h00 + h10 + h01 + h11) * 0.25 < w);
+        let col = if underwater {
+            let tint = |c: u8, t: u8, amount: f32| -> u8 {
+                (c as f32 * (1.0 - amount) + t as f32 * amount).min(255.0) as u8
+            };
+            Color32::from_rgb(
+                tint(shade_u8, 70, 0.48),
+                tint(shade_u8, 155, 0.48),
+                tint(shade_u8, 215, 0.48),
+            )
+        } else {
+            Color32::from_rgb(shade_u8, shade_u8, shade_u8)
+        };
         let base = mesh.vertices.len() as u32;
         for k in [a, b, c, d] {
             mesh.vertices.push(egui::epaint::Vertex {
@@ -765,6 +803,39 @@ pub fn draw_terrain_3d(
         mesh.add_triangle(base + 2, base + 1, base + 3);
     }
     painter.add(egui::Shape::mesh(mesh));
+    if let Some(water_n) = water_level {
+        let wy = water_n * height_scale;
+        let water_color = Color32::from_rgba_unmultiplied(48, 132, 205, 86);
+        let width = n + 1;
+        let idx = |i: usize, j: usize| j * width + i;
+        // Draw a translucent flat water surface only over submerged cells.
+        for cell in &cells {
+            let i = cell.i;
+            let j = cell.j;
+            let a = idx(i, j);
+            let b = idx(i + 1, j);
+            let c = idx(i, j + 1);
+            let d = idx(i + 1, j + 1);
+            // Include any cell that touches the water, including shoreline
+            // cells that are only partially submerged.
+            if [heights[a], heights[b], heights[c], heights[d]]
+                .iter()
+                .all(|&h| h >= water_n)
+            {
+                continue;
+            }
+            let mut pts = Vec::with_capacity(4);
+            for k in [a, b, d, c] {
+                let (x, z) = xzs[k];
+                pts.push(project(x, z, wy).0);
+            }
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                water_color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
     painter.rect_stroke(
         rect,
         4.0,

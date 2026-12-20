@@ -450,6 +450,9 @@ fn main() {
         let kind = msg.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
             "lobby_connect" => {
+                if let Some(old) = client.as_mut() {
+                    old.disconnect(Some("Reconnecting".into()));
+                }
                 let host = msg.get("host").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let port = msg.get("port").and_then(|v| v.as_u64()).unwrap_or(8200) as u16;
                 let initial: Vec<ClientCommand> = msg

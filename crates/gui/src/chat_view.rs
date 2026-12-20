@@ -197,6 +197,7 @@ impl LobbyApp {
         } else {
             self.state.login_command(self.protocol.as_ref(), &password)
         };
+        self.client.disconnect(Some("Reconnecting".into()));
         match self.client.connect(host, port, vec![cmd]) {
             Ok(()) => {
                 #[cfg(not(target_arch = "wasm32"))]

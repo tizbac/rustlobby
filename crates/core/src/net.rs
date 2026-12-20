@@ -95,6 +95,7 @@ pub struct LobbyClient {
     events_tx: Sender<NetEvent>,
     events_rx: Receiver<NetEvent>,
     cmd_tx: Option<Sender<ClientCommand>>,
+    thread: Option<thread::JoinHandle<()>>,
     connected: Arc<AtomicBool>,
     /// StartTLS command to negotiate before login; `None` disables TLS.
     starttls: Option<String>,
@@ -108,6 +109,7 @@ impl LobbyClient {
             events_tx,
             events_rx,
             cmd_tx: None,
+            thread: None,
             connected: Arc::new(AtomicBool::new(false)),
             starttls: Some("STLS".into()),
         }
@@ -137,12 +139,18 @@ impl LobbyClient {
         port: u16,
         initial: Vec<ClientCommand>,
     ) -> Result<(), String> {
-        if self.connected.load(Ordering::Relaxed) {
-            return Err("already connected".into());
+        // If a previous attempt/session is still running, stop it and wait
+        // briefly so a failed login can be retried cleanly.
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(ClientCommand::Exit {
+                reason: Some("Reconnecting".into()),
+            });
         }
-        if self.cmd_tx.is_some() {
-            return Err("connection already in progress".into());
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
         }
+        self.connected.store(false, Ordering::Relaxed);
+        while self.events_rx.try_recv().is_ok() {}
         let (cmd_tx, cmd_rx) = unbounded::<ClientCommand>();
         self.cmd_tx = Some(cmd_tx);
         let events_tx = self.events_tx.clone();
@@ -150,7 +158,7 @@ impl LobbyClient {
         let connected = self.connected.clone();
         let starttls = self.starttls.clone();
 
-        thread::Builder::new()
+        match thread::Builder::new()
             .name("lobby-network".into())
             .spawn(move || {
                 network_thread(
@@ -163,9 +171,16 @@ impl LobbyClient {
                     connected,
                     starttls,
                 );
-            })
-            .map_err(|e| format!("spawn network thread: {e}"))?;
-        Ok(())
+            }) {
+            Ok(handle) => {
+                self.thread = Some(handle);
+                Ok(())
+            }
+            Err(e) => {
+                self.cmd_tx = None;
+                Err(format!("spawn network thread: {e}"))
+            }
+        }
     }
 
     pub fn send(&self, cmd: ClientCommand) -> Result<(), String> {
@@ -185,6 +200,9 @@ impl LobbyClient {
 
     pub fn clear_connection(&mut self) {
         self.cmd_tx = None;
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
         self.connected.store(false, Ordering::Relaxed);
     }
 
@@ -693,7 +711,10 @@ mod wasm {
             initial: Vec<ClientCommand>,
         ) -> Result<(), String> {
             if self.active.load(Ordering::Relaxed) {
-                return Err("already connected".into());
+                lobby_web_bridge::send(serde_json::json!({
+                    "kind": "lobby_disconnect",
+                    "reason": "Reconnecting",
+                }));
             }
             self.active.store(true, Ordering::Relaxed);
             self.connected.store(false, Ordering::Relaxed);

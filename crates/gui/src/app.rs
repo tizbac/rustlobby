@@ -880,8 +880,18 @@ impl LobbyApp {
             NetEvent::Message(msg) => {
                 let registration_accepted =
                     matches!(msg, lobby_protocol::ServerMessage::RegistrationAccepted);
+                let login_failed = matches!(
+                    &msg,
+                    lobby_protocol::ServerMessage::Denied { .. }
+                        | lobby_protocol::ServerMessage::Redirect(_)
+                );
                 let replies = self.state.apply(msg);
                 self.send_cmds(replies);
+                if login_failed {
+                    // Some servers keep the socket open after DENIED; close it
+                    // so the user can retry login immediately.
+                    self.client.disconnect(Some("Login failed".into()));
+                }
                 if registration_accepted && self.register_mode {
                     // Registration succeeded; log in next so the server sends
                     // the agreement (if any) and the normal login info.

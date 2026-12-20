@@ -524,6 +524,7 @@ pub struct LobbyApp {
     pub battle_map_checksum_ok: Option<bool>,
     pub autostart_game: bool,
     pub auto_launch_done: bool,
+    pub last_good_unitsync_path: Option<String>,
 }
 
 impl LobbyApp {
@@ -618,6 +619,7 @@ impl LobbyApp {
             battle_map_checksum_ok: None,
             autostart_game: saved.autostart_game,
             auto_launch_done: false,
+            last_good_unitsync_path: None,
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -893,6 +895,11 @@ impl LobbyApp {
     fn handle_unitsync_event(&mut self, ctx: &egui::Context, ev: UnitsyncEvent) {
         match ev {
             UnitsyncEvent::Loaded(data) => {
+                if !self.usync.path.is_empty() && data.path != self.usync.path {
+                    // Stale response from an earlier engine switch.
+                    return;
+                }
+                self.last_good_unitsync_path = Some(data.path.clone());
                 self.usync.loaded = true;
                 self.usync.loading = false;
                 self.usync.version = data.version.clone();
@@ -916,10 +923,19 @@ impl LobbyApp {
                 ));
             }
             UnitsyncEvent::LoadFailed(e) => {
-                self.usync.loaded = false;
                 self.usync.loading = false;
-                self.usync.status = format!("Load failed: {e}");
                 self.state.log_console(format!("unitsync load failed: {e}"));
+                if let Some(good) = self.last_good_unitsync_path.clone() {
+                    if good != self.usync.path {
+                        self.state.log_console(format!(
+                            "reverting to previous UnitSync: {good}"
+                        ));
+                        self.load_unitsync(good);
+                        return;
+                    }
+                }
+                self.usync.loaded = false;
+                self.usync.status = format!("Load failed: {e}");
                 self.show_toast(format!("Failed to load game data: {e}"));
             }
             UnitsyncEvent::Maps(maps) => {

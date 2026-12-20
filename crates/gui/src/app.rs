@@ -522,6 +522,8 @@ pub struct LobbyApp {
     pub battle_sync_key: Option<(i32, String, String)>,
     pub battle_sync_engine_for: Option<String>,
     pub battle_map_checksum_ok: Option<bool>,
+    pub autostart_game: bool,
+    pub auto_launch_done: bool,
 }
 
 impl LobbyApp {
@@ -614,6 +616,8 @@ impl LobbyApp {
             battle_sync_key: None,
             battle_sync_engine_for: None,
             battle_map_checksum_ok: None,
+            autostart_game: saved.autostart_game,
+            auto_launch_done: false,
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -658,6 +662,7 @@ impl LobbyApp {
             show_irc_colors: self.chat.show_irc_colors,
             auto_accept_join_requests: self.state.auto_accept_join_requests,
             join_battle_as_player: self.state.join_battle_as_player,
+            autostart_game: self.autostart_game,
         };
         let mut result = settings.save();
         let username = self.login_user.trim().to_string();
@@ -1480,6 +1485,8 @@ impl LobbyApp {
             }
         }
 
+        self.maybe_auto_launch_on_host_start();
+
         // Auto-download missing map/game for the battle we are currently in
         // (SkyLobby-style resource sync, using our built-in SpringFiles/Rapid downloader).
         self.maybe_auto_download_battle_resources();
@@ -1647,6 +1654,15 @@ impl LobbyApp {
                 {
                     let _ = self.save_settings();
                 }
+                if ui
+                    .checkbox(&mut self.autostart_game, "Autostart game")
+                    .on_hover_text(
+                        "Start the game when the host starts it, even while spectating",
+                    )
+                    .changed()
+                {
+                    let _ = self.save_settings();
+                }
                 ui.add_space(8.0);
                 if self.state.logged_in {
                     ui.label(egui::RichText::new("Session").strong());
@@ -1743,6 +1759,50 @@ impl LobbyApp {
             MainTab::Unitsync => self.unitsync_view(ui),
             MainTab::Console => self.console_view(ui),
         });
+    }
+
+    fn maybe_auto_launch_on_host_start(&mut self) {
+        let Some(cb) = self.state.current_battle.clone() else {
+            self.auto_launch_done = false;
+            return;
+        };
+        let Some(info) = self.state.battles.get(&cb.battle_id).cloned() else {
+            return;
+        };
+        let host_ingame = self
+            .state
+            .users
+            .get(&info.host)
+            .is_some_and(|u| u.status.ingame);
+        if !host_ingame {
+            self.auto_launch_done = false;
+            return;
+        }
+        // The host launches their own game from the button.
+        if info.host == self.state.username {
+            return;
+        }
+        if self.auto_launch_done || self.game_pid.is_some() {
+            return;
+        }
+        let Some(me) = cb.members.get(&self.state.username) else {
+            return;
+        };
+        if me.status.sync != 1 {
+            return;
+        }
+        let playing = me.status.mode;
+        // Checked: launch even when spectating. Unchecked: only when playing.
+        if !self.autostart_game && !playing {
+            return;
+        }
+        if !self.map_is_installed(&info.map) || !self.game_is_installed(&info.mod_name) {
+            return;
+        }
+        self.auto_launch_done = true;
+        self.state
+            .log_console("host started the battle; auto-launching game");
+        self.launch_game();
     }
 
     pub fn launch_game(&mut self) {

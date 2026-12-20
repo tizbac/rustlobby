@@ -26,6 +26,7 @@ pub struct AppSettings {
     pub show_irc_colors: bool,
     pub auto_accept_join_requests: bool,
     pub join_battle_as_player: bool,
+    pub autostart_game: bool,
 }
 
 impl Default for AppSettings {
@@ -41,6 +42,7 @@ impl Default for AppSettings {
             show_irc_colors: true,
             auto_accept_join_requests: true,
             join_battle_as_player: true,
+            autostart_game: false,
         }
     }
 }

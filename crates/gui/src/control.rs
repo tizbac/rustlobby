@@ -345,6 +345,9 @@ impl LobbyApp {
                 if let Some(v) = cmd.get("join_battle_as_player").and_then(|v| v.as_bool()) {
                     self.state.join_battle_as_player = v;
                 }
+                if let Some(v) = cmd.get("autostart_game").and_then(|v| v.as_bool()) {
+                    self.autostart_game = v;
+                }
                 Ok(serde_json::json!({"ok": true}))
             }
             "quit" => {
@@ -563,6 +566,8 @@ impl LobbyApp {
             "selected_battle": self.battle_list.selected_battle,
             "host_form_open": self.host_form.open,
             "map_installed": map_installed,
+            "autostart_game": self.autostart_game,
+            "auto_launch_done": self.auto_launch_done,
             "battle_sides": self.battle_sides,
             "battle_side_pictures": self.battle_side_pictures.keys().cloned().collect::<Vec<_>>(),
             "game_installed": game_installed,

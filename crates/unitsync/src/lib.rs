@@ -182,6 +182,7 @@ enum ManagerMsg {
     Request(WorkerOp),
     Line(String),
     Exited(String),
+    Shutdown { ack: Sender<()> },
 }
 
 struct WorkerProcess {
@@ -253,6 +254,19 @@ impl UnitsyncClient {
     }
     pub fn unload(&self) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::Unload));
+    }
+
+    /// Stop the manager thread and kill the worker process, waiting briefly
+    /// for confirmation so no orphaned worker survives lobby exit.
+    pub fn shutdown(&self) {
+        let (ack_tx, ack_rx) = unbounded();
+        if self
+            .tx
+            .send(ManagerMsg::Shutdown { ack: ack_tx })
+            .is_ok()
+        {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
     pub fn ping(&self) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::Ping));
@@ -360,6 +374,13 @@ fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<Un
             Err(_) => break,
         };
         match msg {
+            ManagerMsg::Shutdown { ack } => {
+                if let Some(mut w) = st.worker.take() {
+                    w.kill();
+                }
+                let _ = ack.send(());
+                break;
+            }
             ManagerMsg::Request(op) => {
                 if st.worker.is_none() {
                     if let Err(e) = spawn_worker(&tx, &mut st) {
@@ -467,6 +488,20 @@ fn spawn_worker(tx: &Sender<ManagerMsg>, st: &mut ManagerState) -> anyhow::Resul
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent_pid = std::process::id() as libc::pid_t;
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() != parent_pid {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
     let mut child = cmd.spawn()?;
     let stdin = child.stdin.take().expect("worker stdin piped");
     let stdout = child.stdout.take().expect("worker stdout piped");

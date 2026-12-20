@@ -13,6 +13,10 @@ sha256sums=('SKIP')
 
 build() {
     cd "$pkgname-$pkgver"
+    # makepkg exports CFLAGS/LDFLAGS with -flto=auto, which breaks ring's
+    # prebuilt C/asm objects when linking with the Rust toolchain here.
+    unset CFLAGS CXXFLAGS LDFLAGS
+    export CARGO_PROFILE_RELEASE_LTO=false
     cargo build --release --locked --bin rustlobby
 }
 

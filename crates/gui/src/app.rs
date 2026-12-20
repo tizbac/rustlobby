@@ -1829,6 +1829,7 @@ impl eframe::App for LobbyApp {
 
 impl Drop for LobbyApp {
     fn drop(&mut self) {
+        self.unitsync.shutdown();
         let _ = self.save_settings();
     }
 }

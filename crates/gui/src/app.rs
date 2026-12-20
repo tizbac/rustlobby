@@ -108,6 +108,8 @@ pub enum DownloadMsg {
         message: String,
         refresh_unitsync: bool,
         refresh_engines: bool,
+        refresh_map: Option<String>,
+        refresh_game: Option<String>,
     },
     Failed {
         id: u64,
@@ -248,6 +250,7 @@ pub struct BattleRoomUi {
     pub terrain_pitch: f32,
     pub terrain_zoom: f32,
     pub startrect_drag: Option<(f32, f32)>,
+    pub add_bot_open: bool,
 }
 
 impl Default for BattleRoomUi {
@@ -272,6 +275,7 @@ impl Default for BattleRoomUi {
             terrain_pitch: 0.75,
             terrain_zoom: 1.0,
             startrect_drag: None,
+            add_bot_open: false,
         }
     }
 }
@@ -356,6 +360,104 @@ pub fn map_key(name: &str) -> String {
         .collect()
 }
 
+pub fn rank_name(rank: u8) -> &'static str {
+    match rank {
+        0 => "Newbie",
+        1 => "Beginner",
+        2 => "Average",
+        3 => "Above average",
+        4 => "Experienced",
+        5 => "Highly experienced",
+        6 => "Veteran",
+        7 => "Badly needs to get laid",
+        _ => "Unknown",
+    }
+}
+
+impl LobbyApp {
+    pub fn rank_texture(&mut self, ctx: &egui::Context, rank: u8) -> egui::TextureHandle {
+        let key = if rank <= 7 { rank } else { 8 };
+        if let Some(tex) = self.rank_textures.get(&key) {
+            return tex.clone();
+        }
+        let bytes: &[u8] = match key {
+            0 => include_bytes!("../assets/ranks/rank0.png"),
+            1 => include_bytes!("../assets/ranks/rank1.png"),
+            2 => include_bytes!("../assets/ranks/rank2.png"),
+            3 => include_bytes!("../assets/ranks/rank3.png"),
+            4 => include_bytes!("../assets/ranks/rank4.png"),
+            5 => include_bytes!("../assets/ranks/rank5.png"),
+            6 => include_bytes!("../assets/ranks/rank6.png"),
+            7 => include_bytes!("../assets/ranks/rank7.png"),
+            _ => include_bytes!("../assets/ranks/unknown.png"),
+        };
+        let img = image::load_from_memory(bytes)
+            .expect("embedded rank icon")
+            .to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [img.width() as usize, img.height() as usize],
+            img.as_raw(),
+        );
+        let tex = ctx.load_texture(
+            format!("rank_icon_{key}"),
+            color,
+            egui::TextureOptions::LINEAR,
+        );
+        self.rank_textures.insert(key, tex.clone());
+        tex
+    }
+
+    pub fn flag_texture(&mut self, ctx: &egui::Context, country: &str) -> egui::TextureHandle {
+        let code = country.trim().to_ascii_uppercase();
+        let key = if crate::flags::flag_known(&code) {
+            code
+        } else {
+            "unknown".to_string()
+        };
+        if let Some(tex) = self.flag_textures.get(&key) {
+            return tex.clone();
+        }
+        let bytes = crate::flags::flag_png(&key);
+        let img = image::load_from_memory(bytes)
+            .expect("embedded flag icon")
+            .to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [img.width() as usize, img.height() as usize],
+            img.as_raw(),
+        );
+        let tex = ctx.load_texture(
+            format!("flag_icon_{key}"),
+            color,
+            egui::TextureOptions::LINEAR,
+        );
+        self.flag_textures.insert(key, tex.clone());
+        tex
+    }
+
+    pub fn country_tooltip(country: &str) -> String {
+        let code = country.trim().to_ascii_uppercase();
+        if code.is_empty() {
+            "Unknown country".to_string()
+        } else {
+            format!("{} ({})", crate::flags::country_name(&code), code)
+        }
+    }
+
+    /// Fraction downloaded (0..=1) for a currently running map download, if any.
+    pub fn map_download_progress(&self, map_name: &str) -> Option<f32> {
+        let key = format!("map:{}", map_key(map_name));
+        let job = self.downloads.jobs.iter().rev().find(|j| {
+            j.resource_key.as_deref() == Some(key.as_str()) && j.state == crate::app::JobState::Running
+        })?;
+        Some(
+            job.total
+                .filter(|t| *t > 0)
+                .map(|t| (job.bytes as f32 / t as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct HeightmapRaw {
     pub width: u32,
@@ -395,6 +497,7 @@ pub struct LobbyApp {
     pub pending_battle_map: Option<String>,
     pub battle_sides: Vec<String>,
     pub battle_sides_game: Option<String>,
+    pub battle_side_pictures: HashMap<String, egui::TextureHandle>,
     pub game_event_tx: Sender<GameExitMsg>,
     pub game_event_rx: Receiver<GameExitMsg>,
     pub game_pid: Option<u32>,
@@ -413,6 +516,9 @@ pub struct LobbyApp {
     pub auto_download_started: HashSet<String>,
     pub resource_downloads_running: HashSet<String>,
     pub control: Option<crate::control::ControlServer>,
+    pub rank_textures: HashMap<u8, egui::TextureHandle>,
+    pub flag_textures: HashMap<String, egui::TextureHandle>,
+    pub last_ring_event: u64,
 }
 
 impl LobbyApp {
@@ -481,6 +587,7 @@ impl LobbyApp {
             pending_battle_map: None,
             battle_sides: Vec::new(),
             battle_sides_game: None,
+            battle_side_pictures: HashMap::new(),
             game_event_tx,
             game_event_rx,
             game_pid: None,
@@ -498,6 +605,9 @@ impl LobbyApp {
             auto_download_started: HashSet::new(),
             resource_downloads_running: HashSet::new(),
             control: crate::control::ControlServer::maybe_start(),
+            rank_textures: HashMap::new(),
+            flag_textures: HashMap::new(),
+            last_ring_event: 0,
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -917,6 +1027,91 @@ impl LobbyApp {
                     self.battle_sides.len()
                 ));
             }
+            UnitsyncEvent::SidePictures(pics) => {
+                self.battle_side_pictures.clear();
+                for pic in pics {
+                    let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(&pic.data_b64)
+                    else {
+                        continue;
+                    };
+                    let Ok(img) = image::load_from_memory(&raw) else {
+                        continue;
+                    };
+                    let rgba = img.to_rgba8();
+                    let color = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    let tex = ctx.load_texture(
+                        format!("side_pic_{}", pic.side),
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.battle_side_pictures
+                        .insert(pic.side.to_lowercase(), tex);
+                }
+                self.state.log_console(format!(
+                    "loaded {} side pictures for battle game",
+                    self.battle_side_pictures.len()
+                ));
+            }
+            UnitsyncEvent::RefreshedMap(entry) => {
+                let key = map_key(&entry.name);
+                if let Some(existing) = self.usync.maps.iter_mut().find(|m| {
+                    map_key(&m.name) == key
+                        || (!entry.archive.is_empty()
+                            && map_key(&m.archive) == map_key(&entry.archive))
+                }) {
+                    *existing = entry.clone();
+                } else {
+                    self.usync.maps.push(entry.clone());
+                    self.usync.maps.sort_by_key(|m| m.name.to_lowercase());
+                }
+                self.map_preview_failed.remove(&key);
+                self.map_preview_requested.remove(&key);
+                self.map_preview_pending.retain(|k| k != &key);
+                self.map_layers_failed.retain(|(k, _)| k != &key);
+                // Only refresh battles that actually use this map.
+                let mut maps_in_battles: Vec<String> = self
+                    .state
+                    .battles
+                    .values()
+                    .filter(|b| {
+                        map_key(&b.map) == key
+                            || (!entry.archive.is_empty()
+                                && map_key(&b.map) == map_key(&entry.archive))
+                    })
+                    .map(|b| b.map.clone())
+                    .collect();
+                if let Some(info) = self.state.current_battle_info() {
+                    if map_key(&info.map) == key {
+                        maps_in_battles.push(info.map.clone());
+                    }
+                }
+                maps_in_battles.sort();
+                maps_in_battles.dedup();
+                for map in maps_in_battles {
+                    self.request_map_preview(&map);
+                }
+                self.state
+                    .log_console(format!("map now available: {}", entry.name));
+            }
+            UnitsyncEvent::RefreshedGame(entry) => {
+                let key = map_key(&entry.name);
+                if let Some(existing) = self.usync.games.iter_mut().find(|g| {
+                    map_key(&g.name) == key
+                        || map_key(&g.short_name) == key
+                        || (!entry.archive.is_empty()
+                            && map_key(&g.archive) == map_key(&entry.archive))
+                }) {
+                    *existing = entry.clone();
+                } else {
+                    self.usync.games.push(entry.clone());
+                    self.usync.games.sort_by_key(|g| g.name.to_lowercase());
+                }
+                self.state
+                    .log_console(format!("game now available: {}", entry.name));
+            }
             UnitsyncEvent::GameInfo(info) => {
                 if let Some(entry) = self
                     .usync
@@ -977,6 +1172,15 @@ impl LobbyApp {
                     self.usync.status = format!("Game data error: {message}");
                     self.show_toast(format!("Game data error: {message}"));
                 }
+                if (op == "refresh_map" || op == "refresh_game")
+                    && self.usync.loaded
+                    && !self.usync.path.is_empty()
+                {
+                    // Incremental rescan failed: fall back to a full reload so the
+                    // downloaded resource is not stuck as "missing".
+                    let path = self.usync.path.clone();
+                    self.load_unitsync(path);
+                }
             }
         }
     }
@@ -994,6 +1198,8 @@ impl LobbyApp {
                 message,
                 refresh_unitsync,
                 refresh_engines,
+                refresh_map,
+                refresh_game,
             } => {
                 let mut finished_key = None;
                 if let Some(job) = self.downloads.jobs.iter_mut().find(|j| j.id == id) {
@@ -1012,7 +1218,19 @@ impl LobbyApp {
                 if refresh_engines {
                     self.start_engine_scan();
                 }
-                if refresh_unitsync && self.usync.loaded && !self.usync.path.is_empty() {
+                let incremental = refresh_map.is_some() || refresh_game.is_some();
+                if let Some(map) = refresh_map {
+                    self.unitsync.refresh_map(map);
+                }
+                if let Some(game) = refresh_game {
+                    self.unitsync.refresh_game(game);
+                }
+                // Fallback full reload only when no incremental target is known.
+                if refresh_unitsync
+                    && !incremental
+                    && self.usync.loaded
+                    && !self.usync.path.is_empty()
+                {
                     let path = self.usync.path.clone();
                     self.load_unitsync(path);
                 }
@@ -1168,11 +1386,14 @@ impl LobbyApp {
             {
                 self.battle_sides_game = Some(info.mod_name.clone());
                 self.battle_sides.clear();
+                self.battle_side_pictures.clear();
                 self.unitsync.list_sides(info.mod_name.clone());
+                self.unitsync.list_side_pictures(info.mod_name.clone());
             }
         } else if self.state.current_battle.is_none() {
             self.battle_sides.clear();
             self.battle_sides_game = None;
+            self.battle_side_pictures.clear();
         }
 
         // Auto-download missing map/game for the battle we are currently in
@@ -1182,6 +1403,14 @@ impl LobbyApp {
         // Detached game process exit notifications.
         while let Ok(ev) = self.game_event_rx.try_recv() {
             self.handle_game_exit(ev);
+        }
+
+        if let Some((who, seq)) = self.state.ring_event.clone() {
+            if seq != self.last_ring_event {
+                self.last_ring_event = seq;
+                crate::sound::play_bell();
+                self.show_toast(format!("{who} rang you!"));
+            }
         }
 
         // Clear expired toast.
@@ -1313,12 +1542,27 @@ impl LobbyApp {
                     }
                 }
                 ui.separator();
-                ui.checkbox(&mut self.chat.show_irc_colors, "IRC colors");
-                ui.checkbox(
-                    &mut self.state.auto_accept_join_requests,
-                    "Auto-accept battles",
-                );
-                ui.checkbox(&mut self.state.join_battle_as_player, "Join as player");
+                if ui
+                    .checkbox(&mut self.chat.show_irc_colors, "IRC colors")
+                    .changed()
+                {
+                    let _ = self.save_settings();
+                }
+                if ui
+                    .checkbox(
+                        &mut self.state.auto_accept_join_requests,
+                        "Auto-accept battles",
+                    )
+                    .changed()
+                {
+                    let _ = self.save_settings();
+                }
+                if ui
+                    .checkbox(&mut self.state.join_battle_as_player, "Join as player")
+                    .changed()
+                {
+                    let _ = self.save_settings();
+                }
                 ui.add_space(8.0);
                 if self.state.logged_in {
                     ui.label(egui::RichText::new("Session").strong());

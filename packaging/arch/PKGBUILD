@@ -1,0 +1,30 @@
+# Maintainer: Tiziano Bacocco <tizbac2@gmail.com>
+pkgname=rustlobby
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="Modern Spring RTS multiplayer lobby written in Rust"
+arch=('x86_64')
+url="https://github.com/tizbac/rustlobby"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'dbus' 'systemd-libs' 'libcap' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libxcb')
+makedepends=('cargo' 'rust' 'pkgconf' 'dbus')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    cargo build --release --locked --bin rustlobby
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 target/release/rustlobby "$pkgdir/usr/bin/rustlobby"
+    install -Dm644 packaging/rustlobby.desktop "$pkgdir/usr/share/applications/rustlobby.desktop"
+    for size in 16 24 32 48 64 128 256 512; do
+        install -Dm644 "packaging/icons/rustlobby-${size}.png" \
+            "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/rustlobby.png"
+    done
+    install -Dm644 packaging/icons/rustlobby.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/rustlobby.svg"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

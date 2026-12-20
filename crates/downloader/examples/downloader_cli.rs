@@ -5,6 +5,7 @@
 //!
 //! Examples:
 //!   cargo run -p lobby-downloader --example downloader_cli -- springfiles map DeltaSiegeDry /tmp/spring
+//!   cargo run -p lobby-downloader --example downloader_cli -- bar-engines 2026.07.04
 //!   cargo run -p lobby-downloader --example downloader_cli -- rapid bar:beyond /tmp/spring
 //!   cargo run -p lobby-downloader --example downloader_cli -- rapid-download 0123456789abcdef0123456789abcdef repo url /tmp/spring
 
@@ -47,6 +48,15 @@ fn main() {
                 )?;
                 println!("downloaded {}", path.display());
                 Ok(())
+            })
+        }
+        "bar-engines" => {
+            let query = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            search_bar_engines(query).map(|results| {
+                for (i, r) in results.iter().take(20).enumerate() {
+                    println!("{i}: {} [{}] {} bytes {}", r.name, r.filename, r.size, r.mirrors[0]);
+                }
+                println!("total {} results", results.len());
             })
         }
         "rapid" | "rapid-search" => {

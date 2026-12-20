@@ -8,7 +8,9 @@ mod chat_view;
 mod console_view;
 mod control;
 mod downloads_view;
+mod flags;
 mod settings;
+mod sound;
 mod unitsync_view;
 mod util;
 

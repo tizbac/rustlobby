@@ -9,8 +9,8 @@ use crossbeam_channel::unbounded;
 use egui::{Color32, RichText};
 use lobby_downloader::{
     download_http_file, download_rapid_package, download_springfiles_result, extract_archive,
-    search_rapid, search_springfiles, springfiles_dest, DownloadProgress, RapidPackage,
-    SpringFilesResult,
+    search_bar_engines, search_rapid, search_springfiles, springfiles_dest, DownloadProgress,
+    RapidPackage, SpringFilesResult,
 };
 
 use crate::app::{
@@ -50,11 +50,15 @@ impl LobbyApp {
                     } else {
                         "engine_linux64"
                     };
-                    let mut res = search_springfiles(&query, Some(cat));
-                    if res.as_ref().map(|v| v.is_empty()).unwrap_or(true) {
-                        res = search_springfiles(&query, Some("engine"));
+                    let mut results = search_bar_engines(&query).unwrap_or_default();
+                    if results.is_empty() {
+                        let mut sf = search_springfiles(&query, Some(cat)).unwrap_or_default();
+                        if sf.is_empty() {
+                            sf = search_springfiles(&query, Some("engine")).unwrap_or_default();
+                        }
+                        results = sf;
                     }
-                    res.map(|v| v.into_iter().map(SearchItem::Http).collect())
+                    Ok(results.into_iter().map(SearchItem::Http).collect())
                 }
                 SearchCategory::Rapid => {
                     search_rapid(&root, &query, false)
@@ -82,10 +86,43 @@ impl LobbyApp {
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
+        let resource_key = if result.category.eq_ignore_ascii_case("map")
+            || result.category.eq_ignore_ascii_case("maps")
+        {
+            Some(format!(
+                "map:{}",
+                crate::app::map_key(if result.springname.is_empty() {
+                    &result.name
+                } else {
+                    &result.springname
+                })
+            ))
+        } else if result.category.eq_ignore_ascii_case("game")
+            || result.category.eq_ignore_ascii_case("games")
+        {
+            Some(format!(
+                "game:{}",
+                crate::app::map_key(if result.springname.is_empty() {
+                    &result.name
+                } else {
+                    &result.springname
+                })
+            ))
+        } else if result.category.to_ascii_lowercase().starts_with("engine") {
+            Some(format!(
+                "engine:{}",
+                crate::app::map_key(&result.filename)
+            ))
+        } else {
+            None
+        };
+        if let Some(job) = self.downloads.jobs.iter_mut().find(|j| j.id == id) {
+            job.resource_key = resource_key;
+        }
         self.state
             .log_console(format!("download http started: {}", result.filename));
         std::thread::spawn(move || {
-            let res = (|| -> Result<(String, bool, bool), String> {
+            let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
                 let dest = springfiles_dest(&result, &root)?;
                 let is_engine = result.category.to_ascii_lowercase().starts_with("engine");
                 let archive_path = if is_engine {
@@ -140,27 +177,53 @@ impl LobbyApp {
                             format!("{} extracted to {}", result.filename, extract_dest.display()),
                             false,
                             true,
+                            None,
+                            None,
                         ))
                     } else {
-                        Ok((format!("{} -> {}", result.filename, archive_path.display()), false, true))
+                        Ok((
+                            format!("{} -> {}", result.filename, archive_path.display()),
+                            false,
+                            true,
+                            None,
+                            None,
+                        ))
                     }
                 } else {
-                    let refresh_unitsync = true;
-                    let refresh_engines = false;
+                    let cat = result.category.to_ascii_lowercase();
+                    let resource_name = if result.springname.is_empty() {
+                        result.name.clone()
+                    } else {
+                        result.springname.clone()
+                    };
+                    let refresh_map = if cat == "map" || cat == "maps" {
+                        Some(resource_name.clone())
+                    } else {
+                        None
+                    };
+                    let refresh_game = if cat == "game" || cat == "games" {
+                        Some(resource_name)
+                    } else {
+                        None
+                    };
                     Ok((
                         format!("{} -> {}", result.filename, archive_path.display()),
-                        refresh_unitsync,
-                        refresh_engines,
+                        false,
+                        false,
+                        refresh_map,
+                        refresh_game,
                     ))
                 }
             })();
             match res {
-                Ok((message, refresh_unitsync, refresh_engines)) => {
+                Ok((message, refresh_unitsync, refresh_engines, refresh_map, refresh_game)) => {
                     let _ = tx.send(DownloadMsg::Finished {
                         id,
                         message,
                         refresh_unitsync,
                         refresh_engines,
+                        refresh_map,
+                        refresh_game,
                     });
                 }
                 Err(e) => {
@@ -175,6 +238,7 @@ impl LobbyApp {
         self.downloads.next_job_id += 1;
         let label = format!("Rapid: {}", package.name);
         let cancel = Arc::new(AtomicBool::new(false));
+        let package_name = package.name.clone();
         self.downloads.jobs.push(DownloadJob {
             id,
             label,
@@ -183,7 +247,7 @@ impl LobbyApp {
             state: JobState::Running,
             message: String::new(),
             cancel: cancel.clone(),
-            resource_key: None,
+            resource_key: Some(format!("game:{}", crate::app::map_key(&package.name))),
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
@@ -206,8 +270,10 @@ impl LobbyApp {
                     let _ = tx.send(DownloadMsg::Finished {
                         id,
                         message: format!("{} ({} -> {})", package.name, package.hash, sdp.display()),
-                        refresh_unitsync: true,
+                        refresh_unitsync: false,
                         refresh_engines: false,
+                        refresh_map: None,
+                        refresh_game: Some(package_name),
                     });
                 }
                 Err(e) => {
@@ -251,7 +317,7 @@ impl LobbyApp {
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
         std::thread::spawn(move || {
-            let res = (|| -> Result<(String, bool, bool), String> {
+            let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
                 let dest = match category {
                     SearchCategory::SpringFilesMap => root.join("maps").join(&filename),
                     SearchCategory::SpringFilesGame => root.join("games").join(&filename),
@@ -280,22 +346,42 @@ impl LobbyApp {
                         format!("{filename} extracted to {}", extract_dest.display()),
                         false,
                         true,
+                        None,
+                        None,
                     ))
                 } else {
+                    let stem = filename
+                        .trim_end_matches(".sd7")
+                        .trim_end_matches(".sdz")
+                        .to_string();
+                    let refresh_map = if category == SearchCategory::SpringFilesMap {
+                        Some(stem.clone())
+                    } else {
+                        None
+                    };
+                    let refresh_game = if category == SearchCategory::SpringFilesGame {
+                        Some(stem)
+                    } else {
+                        None
+                    };
                     Ok((
                         format!("{filename} -> {}", dest.display()),
-                        category != SearchCategory::SpringFilesEngine,
+                        false,
                         category == SearchCategory::SpringFilesEngine,
+                        refresh_map,
+                        refresh_game,
                     ))
                 }
             })();
             match res {
-                Ok((message, refresh_unitsync, refresh_engines)) => {
+                Ok((message, refresh_unitsync, refresh_engines, refresh_map, refresh_game)) => {
                     let _ = tx.send(DownloadMsg::Finished {
                         id,
                         message,
                         refresh_unitsync,
                         refresh_engines,
+                        refresh_map,
+                        refresh_game,
                     });
                 }
                 Err(e) => {
@@ -344,6 +430,16 @@ impl LobbyApp {
                 self.start_game_download(info.mod_name.clone(), true);
             }
         }
+        let engine_installed = self.usync.version == info.version
+            || self.usync.engines.iter().any(|e| e.version == info.version);
+        if !engine_installed && !info.version.trim().is_empty() {
+            let key = format!("engine:{}", crate::app::map_key(&info.version));
+            if !self.auto_download_started.contains(&key)
+                && !self.resource_downloads_running.contains(&key)
+            {
+                self.start_engine_download(info.version.clone(), true);
+            }
+        }
     }
 
     pub fn start_map_download(&mut self, map_name: String, auto: bool) {
@@ -377,6 +473,7 @@ impl LobbyApp {
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
+        let refresh_name = map_name.clone();
         self.state.log_console(format!(
             "{}map download started: {}",
             if auto { "auto " } else { "" },
@@ -386,7 +483,7 @@ impl LobbyApp {
             self.show_toast(format!("Auto-downloading map: {map_name}"));
         }
         std::thread::spawn(move || {
-            let res = (|| -> Result<(String, bool, bool), String> {
+            let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
                 let results = search_springfiles(&map_name, Some("map"))?;
                 let chosen = pick_best_map_result(&map_name, &results).ok_or_else(|| {
                     format!("No SpringFiles map found for '{map_name}'")
@@ -414,17 +511,21 @@ impl LobbyApp {
                 )?;
                 Ok((
                     format!("{} -> {}", chosen.filename, path.display()),
-                    true,
                     false,
+                    false,
+                    Some(refresh_name),
+                    None,
                 ))
             })();
             match res {
-                Ok((message, refresh_unitsync, refresh_engines)) => {
+                Ok((message, refresh_unitsync, refresh_engines, refresh_map, refresh_game)) => {
                     let _ = tx.send(DownloadMsg::Finished {
                         id,
                         message,
                         refresh_unitsync,
                         refresh_engines,
+                        refresh_map,
+                        refresh_game,
                     });
                 }
                 Err(e) => {
@@ -465,6 +566,7 @@ impl LobbyApp {
         });
         let root = PathBuf::from(&self.downloads.root);
         let tx = self.downloads.event_tx.clone();
+        let refresh_name = mod_name.clone();
         self.state.log_console(format!(
             "{}game download started: {}",
             if auto { "auto " } else { "" },
@@ -474,7 +576,7 @@ impl LobbyApp {
             self.show_toast(format!("Auto-downloading game: {mod_name}"));
         }
         std::thread::spawn(move || {
-            let res = (|| -> Result<(String, bool, bool), String> {
+            let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
                 let rapid_err;
                 match search_rapid(&root, &mod_name, false) {
                     Ok(packages) => {
@@ -502,8 +604,10 @@ impl LobbyApp {
                                             pkg.hash,
                                             sdp.display()
                                         ),
-                                        true,
                                         false,
+                                        false,
+                                        None,
+                                        Some(refresh_name.clone()),
                                     ));
                                 }
                                 Err(e) => {
@@ -554,17 +658,142 @@ impl LobbyApp {
                         path.display(),
                         rapid_err
                     ),
-                    true,
                     false,
+                    false,
+                    None,
+                    Some(refresh_name),
                 ))
             })();
             match res {
-                Ok((message, refresh_unitsync, refresh_engines)) => {
+                Ok((message, refresh_unitsync, refresh_engines, refresh_map, refresh_game)) => {
                     let _ = tx.send(DownloadMsg::Finished {
                         id,
                         message,
                         refresh_unitsync,
                         refresh_engines,
+                        refresh_map,
+                        refresh_game,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(DownloadMsg::Failed { id, error: e });
+                }
+            }
+        });
+    }
+
+    pub fn start_engine_download(&mut self, version: String, auto: bool) {
+        let key = format!("engine:{}", crate::app::map_key(&version));
+        if self.resource_downloads_running.contains(&key) {
+            self.show_toast(format!("Engine '{version}' is already downloading"));
+            return;
+        }
+        self.resource_downloads_running.insert(key.clone());
+        self.auto_download_started.insert(key.clone());
+        let id = self.downloads.next_job_id;
+        self.downloads.next_job_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.downloads.jobs.push(DownloadJob {
+            id,
+            label: format!(
+                "{}: {}",
+                if auto {
+                    "Auto engine download"
+                } else {
+                    "Engine download"
+                },
+                version
+            ),
+            bytes: 0,
+            total: None,
+            state: JobState::Running,
+            message: String::new(),
+            cancel: cancel.clone(),
+            resource_key: Some(key),
+        });
+        let root = PathBuf::from(&self.downloads.root);
+        let tx = self.downloads.event_tx.clone();
+        self.state.log_console(format!(
+            "{}engine download started: {}",
+            if auto { "auto " } else { "" },
+            version
+        ));
+        if auto {
+            self.show_toast(format!("Auto-downloading engine: {version}"));
+        }
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
+                let mut source = "BAR GitHub";
+                let mut chosen = pick_best_engine_result(
+                    &version,
+                    &search_bar_engines(&version).unwrap_or_default(),
+                );
+                if chosen.is_none() {
+                    source = "SpringFiles";
+                    let cat = if cfg!(windows) {
+                        "engine_windows64"
+                    } else {
+                        "engine_linux64"
+                    };
+                    let mut sf = search_springfiles(&version, Some(cat)).unwrap_or_default();
+                    if sf.is_empty() {
+                        sf = search_springfiles(&version, Some("engine")).unwrap_or_default();
+                    }
+                    chosen = pick_best_engine_result(&version, &sf);
+                }
+                let chosen = chosen.ok_or_else(|| {
+                    format!(
+                        "No engine archive found for '{version}' (BAR GitHub and SpringFiles)"
+                    )
+                })?;
+                let _ = tx.send(DownloadMsg::Progress {
+                    id,
+                    bytes: 0,
+                    total: if chosen.size > 0 {
+                        Some(chosen.size)
+                    } else {
+                        None
+                    },
+                });
+                let path = download_springfiles_result(
+                    &chosen,
+                    &root,
+                    &mut |p| {
+                        let _ = tx.send(DownloadMsg::Progress {
+                            id,
+                            bytes: p.bytes,
+                            total: p.total,
+                        });
+                    },
+                    Some(&cancel),
+                )?;
+                let filename = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| chosen.filename.clone());
+                let message = if is_archive_filename(&filename) {
+                    let extract_dest = root.join("engine").join(&filename);
+                    extract_archive(&path, &extract_dest)?;
+                    format!(
+                        "{} extracted to {} ({})",
+                        chosen.filename,
+                        extract_dest.display(),
+                        source
+                    )
+                } else {
+                    format!("{} -> {} ({})", chosen.filename, path.display(), source)
+                };
+                Ok((message, false, true, None, None))
+            })();
+            match res {
+                Ok((message, refresh_unitsync, refresh_engines, refresh_map, refresh_game)) => {
+                    let _ = tx.send(DownloadMsg::Finished {
+                        id,
+                        message,
+                        refresh_unitsync,
+                        refresh_engines,
+                        refresh_map,
+                        refresh_game,
                     });
                 }
                 Err(e) => {
@@ -1046,6 +1275,37 @@ fn pick_best_game_result<'a>(
                 || resource_norm(&r.name) == target
         })
         .or_else(|| results.first())
+}
+
+fn pick_best_engine_result(
+    version: &str,
+    results: &[SpringFilesResult],
+) -> Option<SpringFilesResult> {
+    let q = version.trim().to_lowercase();
+    if q.is_empty() {
+        return results.first().cloned();
+    }
+    let q_token = q.split_whitespace().next().unwrap_or("");
+    results
+        .iter()
+        .find(|r| r.filename.to_lowercase().contains(&q))
+        .or_else(|| {
+            results.iter().find(|r| {
+                let f = r.filename.to_lowercase();
+                r.category.to_lowercase().contains("engine")
+                    && f.contains("linux")
+                    && !f.contains("dbgsym")
+                    && !f.contains("tracy")
+            })
+        })
+        .or_else(|| {
+            results.iter().find(|r| {
+                r.version.to_lowercase().contains(q_token)
+                    || r.filename.to_lowercase().contains(q_token)
+            })
+        })
+        .or_else(|| results.first())
+        .cloned()
 }
 
 fn pick_best_rapid_package(mod_name: &str, packages: &[RapidPackage]) -> Option<RapidPackage> {

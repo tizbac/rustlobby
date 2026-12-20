@@ -16,7 +16,7 @@ use libloading::Library;
 use serde_json::{json, Value};
 
 use crate::{
-    GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, MapLayer, MapPreview, WorkerOp,
+    GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, MapLayer, MapPreview, SidePicture, WorkerOp,
     WorkerRequest, WorkerResponse,
 };
 
@@ -52,6 +52,10 @@ type GetMinimapFn = unsafe extern "C" fn(*const c_char, i32) -> *mut u16;
 type GetInfoMapSizeFn =
     unsafe extern "C" fn(*const c_char, *const c_char, *mut i32, *mut i32) -> i32;
 type GetInfoMapFn = unsafe extern "C" fn(*const c_char, *const c_char, *mut u8, i32) -> i32;
+type OpenFileVfsFn = unsafe extern "C" fn(*const c_char) -> i32;
+type CloseFileVfsFn = unsafe extern "C" fn(i32);
+type ReadFileVfsFn = unsafe extern "C" fn(i32, *mut u8, i32) -> i32;
+type FileSizeVfsFn = unsafe extern "C" fn(i32) -> i32;
 
 fn cstr_to_string(p: *const c_char) -> String {
     if p.is_null() {
@@ -542,6 +546,75 @@ impl UnitSyncLib {
         }
     }
 
+    fn side_pictures(&self, game: &str) -> Result<Vec<SidePicture>, String> {
+        let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
+        let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
+        let add_all_fn = self.get::<AddAllArchivesFn>(b"AddAllArchives\0")?;
+        let remove_all_fn = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0")?;
+        let count_fn = self.get::<GetSideCountFn>(b"GetSideCount\0")?;
+        let name_fn = self.get::<GetSideNameFn>(b"GetSideName\0")?;
+        let open_fn = self.get::<OpenFileVfsFn>(b"OpenFileVFS\0")?;
+        let close_fn = self.get::<CloseFileVfsFn>(b"CloseFileVFS\0")?;
+        let read_fn = self.get::<ReadFileVfsFn>(b"ReadFileVFS\0")?;
+        let size_fn = self.get::<FileSizeVfsFn>(b"FileSizeVFS\0")?;
+        let cname = CString::new(game).map_err(|_| "invalid game name".to_string())?;
+        let index = unsafe { index_fn(cname.as_ptr()) };
+        if index < 0 {
+            return Err(format!("game not found: {game}"));
+        }
+        let archive = cstr_to_string(unsafe { archive_fn(index) });
+        if archive.is_empty() {
+            return Err(format!("game has no primary archive: {game}"));
+        }
+        let carchive = CString::new(archive).map_err(|_| "invalid archive name".to_string())?;
+        let mut out = Vec::new();
+        unsafe {
+            remove_all_fn();
+            add_all_fn(carchive.as_ptr());
+            let count = count_fn();
+            for i in 0..count.max(0) {
+                let side = cstr_to_string(name_fn(i));
+                if side.is_empty() {
+                    continue;
+                }
+                let base = format!("sidepics/{}", side.to_lowercase());
+                let mut found: Option<(String, Vec<u8>)> = None;
+                for (ext, fmt) in [("png", "png"), ("bmp", "bmp")] {
+                    let path = format!("{base}.{ext}");
+                    let Ok(cpath) = CString::new(path) else {
+                        continue;
+                    };
+                    let handle = open_fn(cpath.as_ptr());
+                    if handle <= 0 {
+                        continue;
+                    }
+                    let size = size_fn(handle);
+                    if size > 0 && size <= 4 * 1024 * 1024 {
+                        let mut buf = vec![0u8; size as usize];
+                        let read = read_fn(handle, buf.as_mut_ptr(), size);
+                        close_fn(handle);
+                        if read > 0 {
+                            buf.truncate(read as usize);
+                            found = Some((fmt.to_string(), buf));
+                            break;
+                        }
+                    } else {
+                        close_fn(handle);
+                    }
+                }
+                if let Some((format, data)) = found {
+                    out.push(SidePicture {
+                        side,
+                        format,
+                        data_b64: base64::engine::general_purpose::STANDARD.encode(&data),
+                    });
+                }
+            }
+            remove_all_fn();
+        }
+        Ok(out)
+    }
+
     fn data_dirs(&self) -> (String, Vec<String>) {
         let writable = self
             .get_optional::<GetDataDirFn>(b"GetWritableDataDirectory\0")
@@ -659,6 +732,72 @@ impl Worker {
             WorkerOp::ListSides { game } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.sides(&game)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::ListSidePictures { game } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.side_pictures(&game)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::RefreshMap { name } => {
+                let path = self
+                    .lib
+                    .as_ref()
+                    .ok_or("unitsync not loaded")?
+                    .path
+                    .clone();
+                // UnitSync caches its archive scan at Init; reopen the library
+                // so a newly downloaded map/game is discovered, then report
+                // only the requested entry to the GUI.
+                let first = self
+                    .lib
+                    .as_ref()
+                    .ok_or("unitsync not loaded")?
+                    .map_info(&name);
+                let info = if first.is_ok() {
+                    first?
+                } else {
+                    self.lib = None;
+                    let lib = UnitSyncLib::open(&path)?;
+                    let retry = lib.map_info(&name);
+                    self.lib = Some(lib);
+                    retry?
+                };
+                let entry = MapEntry {
+                    name: info.name,
+                    checksum: info.checksum,
+                    archive: info.archive,
+                };
+                Ok(serde_json::to_value(entry).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::RefreshGame { name } => {
+                let path = self
+                    .lib
+                    .as_ref()
+                    .ok_or("unitsync not loaded")?
+                    .path
+                    .clone();
+                let first = self
+                    .lib
+                    .as_ref()
+                    .ok_or("unitsync not loaded")?
+                    .game_info(&name);
+                let info = if first.is_ok() {
+                    first?
+                } else {
+                    self.lib = None;
+                    let lib = UnitSyncLib::open(&path)?;
+                    let retry = lib.game_info(&name);
+                    self.lib = Some(lib);
+                    retry?
+                };
+                let entry = GameEntry {
+                    name: info.name,
+                    short_name: info.short_name,
+                    version: info.version,
+                    checksum: info.checksum,
+                    archive: info.archive,
+                    description: info.info.get("description").cloned().unwrap_or_default(),
+                };
+                Ok(serde_json::to_value(entry).map_err(|e| e.to_string())?)
             }
         }
     }

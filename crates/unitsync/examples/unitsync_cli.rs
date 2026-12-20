@@ -83,6 +83,11 @@ fn main() {
                     layer.raw16_b64.is_some()
                 ),
                 UnitsyncEvent::Sides(sides) => println!("Sides: {:?}", sides),
+                UnitsyncEvent::SidePictures(pics) => {
+                    println!("SidePictures: {}", pics.len())
+                }
+                UnitsyncEvent::RefreshedMap(m) => println!("RefreshedMap: {:?}", m),
+                UnitsyncEvent::RefreshedGame(g) => println!("RefreshedGame: {:?}", g),
                 UnitsyncEvent::Error { op, message } => println!("Error {op}: {message}"),
             }
         }

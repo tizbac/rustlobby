@@ -436,7 +436,7 @@ impl LobbyApp {
                         ChatTarget::Private(u) => format!("pm_scroll_{u}"),
                         ChatTarget::Battle => "battle_scroll".into(),
                     };
-                    let input_h = 62.0;
+                    let input_h = 92.0;
                     let scroll_h = (ui.available_height() - input_h).max(80.0);
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -488,6 +488,7 @@ impl LobbyApp {
 
     fn chat_input_row(&mut self, ui: &mut egui::Ui, target: &ChatTarget) {
         ui.add_space(2.0);
+        crate::util::emoticon_picker_row(ui, &mut self.chat.input);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("IRC:")
@@ -540,10 +541,11 @@ impl LobbyApp {
                     if self.chat.input_history.len() > 100 {
                         self.chat.input_history.remove(0);
                     }
+                    let outgoing = crate::util::ascii_emoticons_to_utf(&trimmed);
                     let cmds = self.state.commands_for_input(
                         self.protocol.as_ref(),
                         target,
-                        &trimmed,
+                        &outgoing,
                     );
                     self.send_cmds(cmds);
                 }
@@ -580,6 +582,18 @@ impl LobbyApp {
             .filter(|u| filter.is_empty() || u.to_lowercase().contains(&filter))
             .collect();
         visible.sort_by_key(|u| u.to_lowercase());
+        let visible: Vec<(String, String, bool, bool)> = visible
+            .into_iter()
+            .map(|u| {
+                let state_user = self.state.users.get(&u);
+                let country = state_user
+                    .map(|s| s.country.clone())
+                    .unwrap_or_default();
+                let in_game = state_user.is_some_and(|s| s.status.ingame);
+                let is_bot = state_user.is_some_and(|s| s.status.bot);
+                (u, country, in_game, is_bot)
+            })
+            .collect();
         let my = self.state.username.clone();
         let friends = self.state.friends.clone();
         let ignores = self.state.ignores.clone();
@@ -589,67 +603,97 @@ impl LobbyApp {
             .auto_shrink([false, false])
             .id_salt(format!("chan_users_{channel}"))
             .show(ui, |ui| {
-                for user in visible {
-                    ui.horizontal(|ui| {
-                        let mut prefix = String::new();
-                        if friends.contains(&user) {
-                            prefix.push('*');
-                        }
-                        if ignores.contains_key(&user) {
-                            prefix.push('!');
-                        }
-                        if !prefix.is_empty() {
-                            prefix.push(' ');
-                        }
-                        let is_me = user == my;
-                        let color = user_name_color(&user, is_me, None);
-                        let label = format!("{prefix}{user}");
-                        let resp = ui.add(
-                            egui::Button::new(RichText::new(label).color(color))
-                                .frame(false),
-                        );
-                        if resp.clicked() {
-                            open_pm = Some(user.clone());
-                        }
-                        let u = user.clone();
-                        resp.context_menu(|ui| {
-                            if ui.button("Private chat").clicked() {
-                                open_pm = Some(u.clone());
+                egui::Grid::new(format!("chan_users_grid_{channel}"))
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([6.0, 3.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Country").strong().size(10.5));
+                        ui.label(RichText::new("User").strong().size(10.5));
+                        ui.end_row();
+                        for (user, country, in_game, is_bot) in visible {
+                            let flag = self.flag_texture(ui.ctx(), &country);
+                            ui.add(
+                                egui::Image::new(&flag)
+                                    .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                            )
+                            .on_hover_text(Self::country_tooltip(&country));
+                            let mut prefix = String::new();
+                            if friends.contains(&user) {
+                                prefix.push('*');
                             }
-                            if ui.button("User info").clicked() {
-                                pending_cmds.push(ClientCommand::GetUserInfo {
-                                    username: Some(u.clone()),
+                            if ignores.contains_key(&user) {
+                                prefix.push('!');
+                            }
+                            if !prefix.is_empty() {
+                                prefix.push(' ');
+                            }
+                            let is_me = user == my;
+                            let color = user_name_color(&user, is_me, None);
+                            let label = format!("{prefix}{user}");
+                            let u = user.clone();
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(
+                                    egui::Button::new(RichText::new(label).color(color))
+                                        .frame(false),
+                                );
+                                if resp.clicked() {
+                                    open_pm = Some(user.clone());
+                                }
+                                if is_bot {
+                                    ui.label(
+                                        RichText::new("bot")
+                                            .size(10.0)
+                                            .color(Color32::from_rgb(190, 150, 255)),
+                                    );
+                                }
+                                if in_game {
+                                    ui.label(
+                                        RichText::new("in game")
+                                            .size(10.0)
+                                            .color(Color32::from_rgb(120, 210, 140)),
+                                    );
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Private chat").clicked() {
+                                        open_pm = Some(u.clone());
+                                    }
+                                    if ui.button("User info").clicked() {
+                                        pending_cmds.push(ClientCommand::GetUserInfo {
+                                            username: Some(u.clone()),
+                                        });
+                                    }
+                                    if !u.is_empty() && u != my {
+                                        if ignores.contains_key(&u) {
+                                            if ui.button("Unignore").clicked() {
+                                                pending_cmds.push(ClientCommand::Unignore {
+                                                    username: u.clone(),
+                                                });
+                                            }
+                                        } else if ui.button("Ignore").clicked() {
+                                            pending_cmds.push(ClientCommand::Ignore {
+                                                username: u.clone(),
+                                                reason: None,
+                                            });
+                                        }
+                                        if friends.contains(&u) {
+                                            if ui.button("Unfriend").clicked() {
+                                                pending_cmds.push(ClientCommand::Unfriend {
+                                                    username: u.clone(),
+                                                });
+                                            }
+                                        } else if ui.button("Add friend").clicked() {
+                                            pending_cmds.push(ClientCommand::FriendRequest {
+                                                username: u.clone(),
+                                                msg: None,
+                                            });
+                                        }
+                                    }
                                 });
-                            }
-                            if !u.is_empty() && u != my {
-                                if ignores.contains_key(&u) {
-                                    if ui.button("Unignore").clicked() {
-                                        pending_cmds.push(ClientCommand::Unignore {
-                                            username: u.clone(),
-                                        });
-                                    }
-                                } else if ui.button("Ignore").clicked() {
-                                    pending_cmds.push(ClientCommand::Ignore {
-                                        username: u.clone(),
-                                        reason: None,
-                                    });
-                                }
-                                if friends.contains(&u) {
-                                    if ui.button("Unfriend").clicked() {
-                                        pending_cmds.push(ClientCommand::Unfriend {
-                                            username: u.clone(),
-                                        });
-                                    }
-                                } else if ui.button("Add friend").clicked() {
-                                    pending_cmds.push(ClientCommand::FriendRequest {
-                                        username: u.clone(),
-                                        msg: None,
-                                    });
-                                }
-                            }
-                        });
+                            });
+                            ui.end_row();
+                        }
                     });
-                }
             });
         if let Some(user) = open_pm {
             self.open_private_tab(&user);

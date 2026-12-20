@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use egui::Color32;
+use egui::{Color32, RichText};
 use lobby_core::{parse_irc, strip_irc, ChatKind, ChatLine, IRC_PALETTE};
 use lobby_protocol::StartRect;
 
@@ -109,6 +109,207 @@ pub fn format_bytes(n: u64) -> String {
     }
 }
 
+pub const EMOTICON_BUTTONS: &[(&str, [u8; 3])] = &[
+    ("😀", [255, 210, 80]),
+    ("😊", [255, 210, 80]),
+    ("😉", [255, 160, 210]),
+    ("😢", [100, 170, 255]),
+    ("😛", [255, 150, 70]),
+    ("😮", [255, 210, 80]),
+    ("😎", [80, 190, 255]),
+    ("😠", [255, 90, 90]),
+    ("😇", [255, 225, 120]),
+    ("😕", [255, 210, 80]),
+    ("😆", [255, 210, 80]),
+    ("👍", [110, 210, 130]),
+    ("👎", [240, 120, 120]),
+    ("♥", [255, 80, 110]),
+    ("⚡", [255, 225, 90]),
+    ("🔥", [255, 130, 50]),
+    ("🎉", [255, 170, 220]),
+    ("💀", [200, 205, 215]),
+    ("✅", [110, 210, 130]),
+    ("❌", [240, 100, 100]),
+];
+
+/// ASCII emoticons mapped to colored Unicode emoticons (longest first).
+const ASCII_EMOTES: &[(&str, &str, [u8; 3])] = &[
+    (":'(", "😢", [100, 170, 255]),
+    (";'(", "😢", [100, 170, 255]),
+    (":-)", "😊", [255, 210, 80]),
+    (":-D", "😀", [255, 210, 80]),
+    (":-(", "☹", [130, 180, 255]),
+    (":-P", "😛", [255, 150, 70]),
+    (":-p", "😛", [255, 150, 70]),
+    (":-O", "😮", [255, 210, 80]),
+    (":-o", "😮", [255, 210, 80]),
+    (">:(", "😠", [255, 90, 90]),
+    ("O:)", "😇", [255, 225, 120]),
+    (":)", "😊", [255, 210, 80]),
+    ("=)", "😊", [255, 210, 80]),
+    (";)", "😉", [255, 160, 210]),
+    (";-)", "😉", [255, 160, 210]),
+    (":D", "😀", [255, 210, 80]),
+    ("xD", "😆", [255, 210, 80]),
+    ("XD", "😆", [255, 210, 80]),
+    (":(", "☹", [130, 180, 255]),
+    (":P", "😛", [255, 150, 70]),
+    (":p", "😛", [255, 150, 70]),
+    (":O", "😮", [255, 210, 80]),
+    (":o", "😮", [255, 210, 80]),
+    (":|", "😐", [200, 208, 220]),
+    ("B)", "😎", [80, 190, 255]),
+    ("8)", "😎", [80, 190, 255]),
+    (":S", "😕", [255, 210, 80]),
+    (":s", "😕", [255, 210, 80]),
+    ("<3", "♥", [255, 80, 110]),
+];
+
+fn emoji_color(ch: char) -> Option<Color32> {
+    let rgb = match ch {
+        '😀' | '😊' | '😮' | '😕' | '😆' => [255, 210, 80],
+        '😉' => [255, 160, 210],
+        '😢' => [100, 170, 255],
+        '😛' => [255, 150, 70],
+        '😎' => [80, 190, 255],
+        '😠' | '😡' => [255, 90, 90],
+        '😇' => [255, 225, 120],
+        '😐' => [200, 208, 220],
+        '😅' | '😂' => [255, 220, 90],
+        '😴' => [160, 180, 230],
+        '☺' => [255, 210, 80],
+        '☹' | '🙁' => [130, 180, 255],
+        '♥' | '❤' => [255, 80, 100],
+        '⚡' => [255, 225, 90],
+        '👍' | '✅' => [110, 210, 130],
+        '👎' | '❌' => [240, 110, 110],
+        '🔥' => [255, 130, 50],
+        '🎉' => [255, 170, 220],
+        '💀' => [200, 205, 215],
+        '★' => [255, 205, 100],
+        '☀' => [255, 220, 90],
+        '☁' | '❄' => [170, 200, 230],
+        '☂' => [130, 170, 240],
+        '☕' => [205, 160, 110],
+        '☠' => [200, 205, 215],
+        '✨' => [255, 235, 150],
+        '🎮' => [120, 190, 255],
+        '🤖' => [140, 200, 220],
+        _ => return None,
+    };
+    Some(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+}
+
+fn ascii_emote_at(text: &str, i: usize) -> Option<(usize, &'static str, Color32)> {
+    let before_ok = i == 0
+        || text[..i]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_whitespace());
+    if !before_ok {
+        return None;
+    }
+    let rest = &text[i..];
+    for (pattern, glyph, rgb) in ASCII_EMOTES {
+        if rest.starts_with(pattern) {
+            let after = &rest[pattern.len()..];
+            let after_ok = after.is_empty()
+                || after.chars().next().is_some_and(|c| c.is_whitespace());
+            if after_ok {
+                return Some((
+                    pattern.len(),
+                    glyph,
+                    Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn match_emote_at(text: &str, i: usize) -> Option<(usize, &str, Color32)> {
+    if let Some(found) = ascii_emote_at(text, i) {
+        return Some(found);
+    }
+    let rest = &text[i..];
+    let ch = rest.chars().next()?;
+    if let Some(color) = emoji_color(ch) {
+        let mut len = ch.len_utf8();
+        if rest[len..].starts_with('\u{fe0f}') {
+            len += '\u{fe0f}'.len_utf8();
+        }
+        return Some((len, &rest[..len], color));
+    }
+    None
+}
+
+/// Replace classic ASCII emoticons (`:)`, `:(`, `:D`, ...), surrounded by
+/// spaces/string boundaries, with their UTF-8 emoji forms for outgoing chat.
+pub fn ascii_emoticons_to_utf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if let Some((len, glyph, _)) = ascii_emote_at(text, i) {
+            out.push_str(glyph);
+            i += len;
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn push_emote_text(job: &mut egui::text::LayoutJob, text: &str, base_format: &egui::text::TextFormat) {
+    let mut plain = String::new();
+    let mut i = 0;
+    while i < text.len() {
+        if let Some((len, glyph, color)) = match_emote_at(text, i) {
+            if !plain.is_empty() {
+                job.append(&plain, 0.0, base_format.clone());
+                plain.clear();
+            }
+            let mut fmt = base_format.clone();
+            fmt.color = color;
+            job.append(glyph, 0.0, fmt);
+            i += len;
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            plain.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    if !plain.is_empty() {
+        job.append(&plain, 0.0, base_format.clone());
+    }
+}
+
+/// Row of clickable colored emoticons that insert UTF-8 emoji into the chat input.
+pub fn emoticon_picker_row(ui: &mut egui::Ui, input: &mut String) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Emoticons:")
+                .size(10.0)
+                .color(Color32::from_rgb(130, 140, 160)),
+        );
+        for (glyph, rgb) in EMOTICON_BUTTONS {
+            let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(*glyph).color(color).size(14.0))
+                        .frame(false)
+                        .min_size(egui::vec2(20.0, 18.0)),
+                )
+                .on_hover_text(format!("Send {glyph}"))
+                .clicked()
+            {
+                input.push_str(glyph);
+            }
+        }
+    });
+}
+
 fn push_irc_to_job(
     job: &mut egui::text::LayoutJob,
     text: &str,
@@ -117,15 +318,12 @@ fn push_irc_to_job(
     font_id: &egui::FontId,
 ) {
     if !use_irc_colors {
-        job.append(
-            &strip_irc(text),
-            0.0,
-            egui::text::TextFormat {
-                font_id: font_id.clone(),
-                color: base_color,
-                ..Default::default()
-            },
-        );
+        let fmt = egui::text::TextFormat {
+            font_id: font_id.clone(),
+            color: base_color,
+            ..Default::default()
+        };
+        push_emote_text(job, &strip_irc(text), &fmt);
         return;
     }
     let spans = parse_irc(text);
@@ -155,7 +353,7 @@ fn push_irc_to_job(
         if let Some(bg) = bg {
             fmt.background = bg;
         }
-        job.append(&span.text, 0.0, fmt);
+        push_emote_text(job, &span.text, &fmt);
     }
 }
 
@@ -642,4 +840,86 @@ pub fn draw_missing_map_prompt(ui: &mut egui::Ui, map_name: &str, size: f32) -> 
         "Map '{map_name}' is not installed. Click to download it."
     ));
     resp.clicked()
+}
+
+/// Progress indicator shown in place of the download icon while a map is
+/// downloading. Returns the allocated hover/click response.
+pub fn draw_map_download_progress(
+    ui: &mut egui::Ui,
+    map_name: &str,
+    frac: f32,
+    size: f32,
+) -> egui::Response {
+    let frac = frac.clamp(0.0, 1.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let amber = Color32::from_rgb(235, 190, 105);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(18, 22, 30));
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.5, amber),
+        egui::StrokeKind::Inside,
+    );
+    let pct = (frac * 100.0).round() as u32;
+    let large = size >= 90.0;
+    if large {
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + size * 0.20),
+            egui::Align2::CENTER_TOP,
+            "Downloading map",
+            egui::FontId::proportional(13.0),
+            amber,
+        );
+        let short_name: String = if map_name.chars().count() > 28 {
+            let mut s: String = map_name.chars().take(27).collect();
+            s.push_str("...");
+            s
+        } else {
+            map_name.to_string()
+        };
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + size * 0.32),
+            egui::Align2::CENTER_TOP,
+            short_name,
+            egui::FontId::proportional(10.0),
+            Color32::from_rgb(160, 175, 200),
+        );
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + size * 0.52),
+            egui::Align2::CENTER_CENTER,
+            format!("{pct}%"),
+            egui::FontId::monospace(16.0),
+            amber,
+        );
+    } else {
+        painter.text(
+            egui::pos2(rect.center().x, rect.center().y - 3.0),
+            egui::Align2::CENTER_CENTER,
+            format!("{pct}%"),
+            egui::FontId::monospace(9.0),
+            amber,
+        );
+    }
+    let bar_h = (size * 0.12).clamp(4.0, 8.0);
+    let bar_margin = if large { 14.0 } else { 4.0 };
+    let bar_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + bar_margin,
+            rect.bottom() - bar_h - bar_margin,
+        ),
+        egui::vec2((rect.width() - bar_margin * 2.0).max(4.0), bar_h),
+    );
+    painter.rect_filled(bar_rect, 2.0, Color32::from_rgb(45, 54, 72));
+    if frac > 0.0 {
+        let fill = egui::Rect::from_min_size(
+            bar_rect.min,
+            egui::vec2(bar_rect.width() * frac, bar_rect.height()),
+        );
+        painter.rect_filled(fill, 2.0, amber);
+    }
+    resp.on_hover_text(format!(
+        "Downloading map '{}': {}%",
+        map_name, pct
+    ))
 }

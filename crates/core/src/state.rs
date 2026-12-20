@@ -378,6 +378,8 @@ pub struct LobbyState {
     /// Updates since the UI last looked (used to scroll/select new chats).
     pub joined_channel_event: Option<(String, u64)>,
     pub private_message_event: Option<(String, u64)>,
+    pub ring_event: Option<(String, u64)>,
+    pub ring_counter: u64,
 }
 
 impl LobbyState {
@@ -1064,6 +1066,8 @@ impl LobbyState {
                 self.push_server_line(ChatKind::Info, msg);
             }
             ServerMessage::Ring { username } => {
+                self.ring_counter = self.ring_counter.wrapping_add(1);
+                self.ring_event = Some((username.clone(), self.ring_counter));
                 self.push_server_line(ChatKind::Info, format!("{username} rang you!"));
             }
             ServerMessage::ServerMsg { message } => {

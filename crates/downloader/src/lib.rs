@@ -45,6 +45,7 @@ impl DownloadProgress {
 pub type ProgressFn<'a> = &'a mut dyn FnMut(DownloadProgress);
 
 fn http_client() -> Result<reqwest::blocking::Client, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::blocking::Client::builder()
         .user_agent(concat!("rustlobby/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
@@ -303,6 +304,134 @@ pub struct SpringFilesResult {
     pub sdp: String,
     #[serde(default)]
     pub timestamp: String,
+}
+
+pub const BAR_SPRING_RELEASES_URL: &str =
+    "https://api.github.com/repos/beyond-all-reason/spring/releases";
+
+fn bar_engine_asset_matches(filename: &str) -> bool {
+    let f = filename.to_ascii_lowercase();
+    if !f.ends_with(".7z") || f.contains("dbgsym") || f.contains("tracy") {
+        return false;
+    }
+    let looks_like_engine =
+        f.starts_with("recoil_") || f.starts_with("spring_bar_") || f.starts_with("spring_");
+    if !looks_like_engine {
+        return false;
+    }
+    if cfg!(windows) {
+        if !(f.contains("windows") || f.contains("win64") || f.contains("win32")) {
+            return false;
+        }
+    } else {
+        if !f.contains("linux") {
+            return false;
+        }
+    }
+    if cfg!(target_arch = "x86_64") && (f.contains("arm64") || f.contains("aarch64")) {
+        return false;
+    }
+    if cfg!(target_arch = "aarch64") && f.contains("amd64") {
+        return false;
+    }
+    true
+}
+
+/// Search engine releases published on the BAR (beyond-all-reason/spring)
+/// GitHub releases, like SkyLobby does. Results use the same shape as
+/// SpringFiles results so the downloader/UI can treat them uniformly.
+pub fn search_bar_engines(query: &str) -> Result<Vec<SpringFilesResult>, String> {
+    let client = http_client()?;
+    let q = query.trim().to_lowercase();
+    let category = if cfg!(windows) {
+        "engine_windows64"
+    } else {
+        "engine_linux64"
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for page in 1..=4 {
+        let url = format!("{BAR_SPRING_RELEASES_URL}?per_page=100&page={page}");
+        let resp = client
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .map_err(|e| format!("GitHub API request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("GitHub API HTTP {}", resp.status()));
+        }
+        let text = resp.text().map_err(|e| e.to_string())?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid GitHub JSON: {e}"))?;
+        let Some(releases) = value.as_array() else {
+            return Err("GitHub releases response is not an array".to_string());
+        };
+        if releases.is_empty() {
+            break;
+        }
+        let page_len = releases.len();
+        let mut page_matches = 0usize;
+        for release in releases {
+            let tag = release
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = release
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tag);
+            let created = release
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let Some(assets) = release.get("assets").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for asset in assets {
+                let filename = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if !bar_engine_asset_matches(filename) {
+                    continue;
+                }
+                if !q.is_empty() {
+                    let hay = format!("{tag} {name} {filename}").to_lowercase();
+                    if !hay.contains(&q) {
+                        continue;
+                    }
+                }
+                let Some(download_url) = asset
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                if !seen.insert(filename.to_string()) {
+                    continue;
+                }
+                page_matches += 1;
+                out.push(SpringFilesResult {
+                    name: name.to_string(),
+                    filename: filename.to_string(),
+                    category: category.to_string(),
+                    md5: String::new(),
+                    size: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                    version: tag.to_string(),
+                    mirrors: vec![download_url.to_string()],
+                    depends: Vec::new(),
+                    springname: tag.to_string(),
+                    sdp: String::new(),
+                    timestamp: created.to_string(),
+                });
+            }
+        }
+        if !q.is_empty() && page_matches > 0 {
+            break;
+        }
+        if page_len < 100 {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Search springfiles.springrts.com. Category examples: `map`, `game`,

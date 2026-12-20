@@ -222,6 +222,7 @@ impl LobbyApp {
                         let preview_failed = self.map_preview_failed_for(&b.map);
                         let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
                         let game_missing = self.usync.loaded && !self.game_is_installed(&b.mod_name);
+                        let map_download_frac = self.map_download_progress(&b.map);
                         let game_downloading = self
                             .resource_downloads_running
                             .contains(&format!("game:{}", crate::app::map_key(&b.mod_name)));
@@ -239,6 +240,21 @@ impl LobbyApp {
                             Color32::from_rgb(26, 32, 44)
                         };
                         row_index += 1;
+                        // Click/double-click interaction behind the row widgets:
+                        // buttons added later take priority, so double-clicking
+                        // anywhere else in the row joins the battle.
+                        let row_rect = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(ui.available_width(), ROW_H + 4.0),
+                        );
+                        let row_resp = ui.interact(
+                            row_rect,
+                            ui.scope_id().with(("battle_row_click", b.id)),
+                            egui::Sense::click(),
+                        );
+                        if !in_battle && !is_mine {
+                            row_resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+                        }
                         egui::Frame::NONE
                             .fill(bg)
                             .corner_radius(3.0)
@@ -249,7 +265,11 @@ impl LobbyApp {
                                     // Map preview thumbnail
                                     table_cell(ui, C_PREVIEW, ROW_H, cell_layout, |ui| {
                                         if map_missing && preview_tex.is_none() {
-                                            if crate::util::draw_missing_map_prompt(
+                                            if let Some(frac) = map_download_frac {
+                                                crate::util::draw_map_download_progress(
+                                                    ui, &b.map, frac, 40.0,
+                                                );
+                                            } else if crate::util::draw_missing_map_prompt(
                                                 ui, &b.map, 40.0,
                                             ) {
                                                 download_map_action = Some(b.map.clone());
@@ -422,6 +442,10 @@ impl LobbyApp {
                                     });
                                 });
                             });
+                        if row_resp.double_clicked() && !in_battle && !is_mine {
+                            select_action = Some(b.id);
+                            join_action = Some(b.id);
+                        }
                         ui.add_space(3.0);
                     }
                 });
@@ -446,6 +470,7 @@ impl LobbyApp {
                 let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
                 let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
                 let game_missing = self.usync.loaded && !self.game_is_installed(&b.mod_name);
+                let map_download_frac = self.map_download_progress(&b.map);
                 let game_downloading = self
                     .resource_downloads_running
                     .contains(&format!("game:{}", crate::app::map_key(&b.mod_name)));
@@ -459,9 +484,15 @@ impl LobbyApp {
                         let mut download_game_clicked = false;
                         ui.horizontal_top(|ui| {
                             if map_missing {
-                                download_clicked = crate::util::draw_missing_map_prompt(
-                                    ui, &b.map, 180.0,
-                                );
+                                if let Some(frac) = map_download_frac {
+                                    crate::util::draw_map_download_progress(
+                                        ui, &b.map, frac, 180.0,
+                                    );
+                                } else {
+                                    download_clicked = crate::util::draw_missing_map_prompt(
+                                        ui, &b.map, 180.0,
+                                    );
+                                }
                             } else {
                                 crate::util::draw_map_preview(
                                     ui,

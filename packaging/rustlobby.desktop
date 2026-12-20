@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=RustLobby
+GenericName=Spring RTS Lobby
+Comment=Play and chat on Spring RTS multiplayer servers
+Exec=rustlobby
+TryExec=rustlobby
+Icon=rustlobby
+Terminal=false
+Categories=Game;Network;Chat;
+Keywords=Spring;RTS;lobby;chat;battle;multiplayer;
+StartupNotify=true
+StartupWMClass=rustlobby

@@ -318,9 +318,10 @@ impl LobbyApp {
                     "private" => ChatTarget::Private(s("user").or_else(|| s("name")).unwrap_or_default()),
                     other => return Err(format!("unknown chat target '{other}'")),
                 };
+                let outgoing = crate::util::ascii_emoticons_to_utf(&text);
                 let cmds = self
                     .state
-                    .commands_for_input(self.protocol.as_ref(), &chat_target, &text);
+                    .commands_for_input(self.protocol.as_ref(), &chat_target, &outgoing);
                 self.send_cmds(cmds);
                 Ok(serde_json::json!({"ok": true}))
             }
@@ -377,12 +378,17 @@ impl LobbyApp {
                 .members
                 .values()
                 .map(|m| {
+                    let user = self.state.users.get(&m.username);
                     serde_json::json!({
                         "username": m.username,
                         "team": m.status.id,
                         "ally": m.status.ally,
+                        "side": m.status.side,
                         "ready": m.status.ready,
                         "playing": m.status.mode,
+                        "ingame": user.is_some_and(|u| u.status.ingame),
+                        "rank": user.map(|u| u.status.rank),
+                        "country": user.map(|u| u.country.clone()).unwrap_or_default(),
                         "handicap": m.status.handicap,
                         "team_color": m.team_color,
                         "is_host": m.username == info.host,
@@ -557,6 +563,8 @@ impl LobbyApp {
             "selected_battle": self.battle_list.selected_battle,
             "host_form_open": self.host_form.open,
             "map_installed": map_installed,
+            "battle_sides": self.battle_sides,
+            "battle_side_pictures": self.battle_side_pictures.keys().cloned().collect::<Vec<_>>(),
             "game_installed": game_installed,
             "usync": {
                 "loaded": self.usync.loaded,

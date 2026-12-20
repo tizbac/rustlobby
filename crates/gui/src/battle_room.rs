@@ -135,10 +135,9 @@ impl LobbyApp {
         });
         let engine_installed = self.usync.version == info.version
             || self.usync.engines.iter().any(|e| e.version == info.version);
-        let mut find_map = false;
-        let mut find_game = false;
         let mut direct_map_dl = false;
         let mut direct_game_dl = false;
+        let mut direct_engine_dl = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Resources:").strong());
             if !self.usync.loaded {
@@ -179,12 +178,7 @@ impl LobbyApp {
                     }),
                 );
                 if !engine_installed && ui.small_button("Download engine").clicked() {
-                    self.downloads.search.query = info.version.clone();
-                    self.downloads.search.category = crate::app::SearchCategory::SpringFilesEngine;
-                    self.start_search_current();
-                    self.main_tab = crate::app::MainTab::Downloads;
-                    find_map = false;
-                    find_game = false;
+                    direct_engine_dl = true;
                 }
             }
         });
@@ -194,19 +188,8 @@ impl LobbyApp {
         if direct_game_dl {
             self.start_game_download(info.mod_name.clone(), false);
         }
-        if find_map {
-            self.downloads.search.query = info.map.clone();
-            self.downloads.search.category = crate::app::SearchCategory::SpringFilesMap;
-            self.start_search_current();
-            self.main_tab = crate::app::MainTab::Downloads;
-            return;
-        }
-        if find_game {
-            self.downloads.search.query = info.mod_name.clone();
-            self.downloads.search.category = crate::app::SearchCategory::Rapid;
-            self.start_search_current();
-            self.main_tab = crate::app::MainTab::Downloads;
-            return;
+        if direct_engine_dl {
+            self.start_engine_download(info.version.clone(), false);
         }
         ui.separator();
 
@@ -217,10 +200,6 @@ impl LobbyApp {
             .min_size(330.0)
             .max_size(720.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .id_salt("battle_room_right_scroll")
-                    .show(ui, |ui| {
         // ----- Map preview with 4 tabs: Map, Height, Metal, 3D -----
         self.request_map_preview(&info.map);
         match self.battle_room.preview_tab {
@@ -246,7 +225,7 @@ impl LobbyApp {
         let mut remove_rect_ally: Option<u8> = None;
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(215.0, 235.0),
+                egui::vec2(250.0, 290.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.horizontal(|ui| {
@@ -272,7 +251,7 @@ impl LobbyApp {
                         MapPreviewTab::Map => {
                             let resp = if battle_map_missing {
                                 if crate::util::draw_missing_map_prompt(
-                                    ui, &info.map, 185.0,
+                                    ui, &info.map, 235.0,
                                 ) {
                                     battle_map_dl = true;
                                 }
@@ -282,7 +261,7 @@ impl LobbyApp {
                                     ui,
                                     minimap_tex.as_ref(),
                                     &info.map,
-                                    185.0,
+                                    235.0,
                                     Some(&cb.start_rects),
                                 ))
                             };
@@ -606,46 +585,70 @@ impl LobbyApp {
 
         ui.separator();
 
-        // ----- Script tags -----
-        ui.collapsing(format!("Script tags / settings ({})", cb.script_tags.len()), |ui| {
-            if cb.script_tags.is_empty() {
-                ui.label(RichText::new("No script tags set.").italics());
-            } else {
+        // Game settings / script tags fills the remaining right-pane height.
+        ui.label(
+            RichText::new(format!("Script tags / settings ({})", cb.script_tags.len()))
+                .strong(),
+        );
+        let input_row_h = if cb.am_host { 38.0 } else { 0.0 };
+        let list_h = (ui.available_height() - input_row_h - 8.0).max(80.0);
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(20, 25, 34))
+            .corner_radius(5.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.set_min_height(list_h);
+                let scroll_h = (list_h - 16.0).max(50.0);
                 egui::ScrollArea::vertical()
-                    .max_height(120.0)
+                    .max_height(scroll_h)
+                    .auto_shrink([false, false])
                     .id_salt("script_tags_scroll")
                     .show(ui, |ui| {
-                        for (k, v) in &cb.script_tags {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(k).monospace());
-                                ui.label("=");
-                                ui.label(v);
-                                if cb.am_host && ui.small_button("Remove").clicked() {
-                                    cmds.push(ClientCommand::RemoveScriptTags { tags: vec![k.clone()] });
-                                }
-                            });
+                        if cb.script_tags.is_empty() {
+                            ui.label(RichText::new("No script tags set.").italics());
+                        } else {
+                            for (k, v) in &cb.script_tags {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(k).monospace());
+                                    ui.label("=");
+                                    ui.label(v);
+                                    if cb.am_host && ui.small_button("Remove").clicked() {
+                                        cmds.push(ClientCommand::RemoveScriptTags {
+                                            tags: vec![k.clone()],
+                                        });
+                                    }
+                                });
+                            }
                         }
                     });
-            }
-            if cb.am_host {
-                ui.horizontal(|ui| {
-                    ui.label("Key");
-                    ui.add(egui::TextEdit::singleline(&mut self.battle_room.script_key).desired_width(200.0).hint_text("game/modoptions/foo"));
-                    ui.label("Value");
-                    ui.add(egui::TextEdit::singleline(&mut self.battle_room.script_value).desired_width(140.0));
-                    if ui.button("Set tag").clicked() {
-                        let k = self.battle_room.script_key.trim().to_string();
-                        let v = self.battle_room.script_value.trim().to_string();
-                        if !k.is_empty() {
-                            cmds.push(ClientCommand::SetScriptTags { tags: vec![(k, v)] });
-                            self.battle_room.script_key.clear();
-                            self.battle_room.script_value.clear();
-                        }
+            });
+        if cb.am_host {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Key");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.battle_room.script_key)
+                        .desired_width(150.0)
+                        .hint_text("game/modoptions/foo"),
+                );
+                ui.label("Value");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.battle_room.script_value)
+                        .desired_width(90.0),
+                );
+                if ui.button("Set").clicked() {
+                    let k = self.battle_room.script_key.trim().to_string();
+                    let v = self.battle_room.script_value.trim().to_string();
+                    if !k.is_empty() {
+                        cmds.push(ClientCommand::SetScriptTags {
+                            tags: vec![(k, v)],
+                        });
+                        self.battle_room.script_key.clear();
+                        self.battle_room.script_value.clear();
                     }
-                });
-            }
-        });
-                    });
+                }
+            });
+        }
             });
 
         // Always-visible battle chat at the bottom of the battle room.
@@ -658,10 +661,10 @@ impl LobbyApp {
             .map(|(name, m)| (name.clone(), m.team_color))
             .collect();
         egui::Panel::bottom("battle_room_chat_panel")
-            .exact_size(190.0)
+            .exact_size(210.0)
             .show(ui, |ui| {
                 ui.label(RichText::new("Battle chat").strong());
-                let input_h = 30.0;
+                let input_h = 88.0;
                 let scroll_h = (ui.available_height() - input_h - 4.0).max(36.0);
                 scroll_chat(
                     ui,
@@ -672,6 +675,7 @@ impl LobbyApp {
                     &members_colors,
                     scroll_h,
                 );
+                crate::util::emoticon_picker_row(ui, &mut self.battle_room.chat_input);
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.battle_room.chat_input)
@@ -684,10 +688,11 @@ impl LobbyApp {
                         let text = std::mem::take(&mut self.battle_room.chat_input);
                         let trimmed = text.trim().to_string();
                         if !trimmed.is_empty() {
+                            let outgoing = crate::util::ascii_emoticons_to_utf(&trimmed);
                             let chat_cmds = self.state.commands_for_input(
                                 self.protocol.as_ref(),
                                 &ChatTarget::Battle,
-                                &trimmed,
+                                &outgoing,
                             );
                             cmds.extend(chat_cmds);
                         }
@@ -695,11 +700,8 @@ impl LobbyApp {
                 });
             });
 
-        // Left column: player list above battle chat.
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt("battle_room_left_scroll")
-            .show(ui, |ui| {
+        // Left column: player list above battle chat; player list frame fills the gap.
+        let mut persist_playing: Option<bool> = None;
         // ----- Players & teams -----
         let mut members: Vec<BattleMember> = cb.members.values().cloned().collect();
         members.sort_by(|a, b| {
@@ -717,7 +719,6 @@ impl LobbyApp {
         let mut my_color = my_color_initial;
         let orig_my_status = my_status;
 
-        ui.separator();
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -735,153 +736,238 @@ impl LobbyApp {
                 );
             }
         });
+        let battle_sides = self.battle_sides.clone();
+        let bar_reserve = 78.0;
+        let frame_outer_h = (ui.available_height() - bar_reserve).max(120.0);
+        let table_h = (frame_outer_h - 16.0).max(80.0);
         egui::Frame::NONE
             .fill(Color32::from_rgb(20, 25, 34))
             .corner_radius(5.0)
             .inner_margin(8.0)
             .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Add bot:").strong());
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut self.battle_room.bot_name).desired_width(95.0));
-                ui.label("AI");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.battle_room.bot_ai)
-                        .desired_width(140.0)
-                        .hint_text("NullAI|0.1"),
-                );
-                ui.label("Team");
-                ui.add(egui::DragValue::new(&mut self.battle_room.bot_team).range(0..=15));
-                ui.label("Ally");
-                ui.add(egui::DragValue::new(&mut self.battle_room.bot_ally).range(0..=15));
-                if ui
-                    .add(egui::Button::new("Color").fill(color_from_spring(
-                        BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx % BATTLE_COLOR_PALETTE.len()],
-                    )))
-                    .clicked()
-                {
-                    self.battle_room.bot_color_idx =
-                        (self.battle_room.bot_color_idx + 1) % BATTLE_COLOR_PALETTE.len();
-                }
-                if ui.button("Add Bot").clicked() {
-                    let name = self.battle_room.bot_name.trim().to_string();
-                    let ai = self.battle_room.bot_ai.trim().to_string();
-                    if !name.is_empty() && !ai.is_empty() {
-                        let status = BattleStatus {
-                            ready: true,
-                            ally: self.battle_room.bot_ally,
-                            handicap: 0,
-                            mode: true,
-                            sync: 1,
-                            id: self.battle_room.bot_team,
-                            side: 0,
-                        };
-                        cmds.push(ClientCommand::AddBot {
-                            name,
-                            status,
-                            team_color: BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx % BATTLE_COLOR_PALETTE.len()],
-                            ai,
-                        });
-                    }
-                }
-            });
-            ui.separator();
+            ui.set_min_height(table_h);
             egui::ScrollArea::vertical()
-                .max_height(200.0)
+                .max_height(table_h)
+                .auto_shrink([false, false])
                 .id_salt("battle_members_scroll")
                 .show(ui, |ui| {
                     egui::Grid::new("battle_members_grid")
-                        .num_columns(8)
+                        .num_columns(10)
                         .striped(true)
-                        .spacing([8.0, 4.0])
+                        .spacing([5.0, 4.0])
                         .show(ui, |ui| {
-                            for h in ["Player", "Team", "Ally", "Color", "Ready", "Playing", "Handicap", "Actions"] {
+                            for h in ["Player", "Country", "Side", "Team", "Ally", "Color", "Ready", "Playing", "Handicap", "Actions"] {
                                 ui.label(RichText::new(h).strong());
                             }
                             ui.end_row();
 
+                            let paint_color_swatch = |ui: &mut egui::Ui, color: i32| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(18.0, 15.0),
+                                    egui::Sense::hover(),
+                                );
+                                let fill = if color != 0 {
+                                    color_from_spring(color)
+                                } else {
+                                    Color32::from_rgb(60, 68, 84)
+                                };
+                                ui.painter().rect_filled(rect, 2.0, fill);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    2.0,
+                                    egui::Stroke::new(1.0, Color32::from_rgb(20, 24, 32)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            };
+
                             for m in &members {
                                 let is_me = m.username == my_name;
-                                let mut status = m.status;
-                                let mut color = m.team_color;
+                                let status = m.status;
+                                let color = m.team_color;
                                 let name_color = if color != 0 {
                                     color_from_spring(color)
                                 } else {
                                     Color32::from_rgb(220, 225, 235)
                                 };
-                                ui.label(RichText::new(&m.username).color(name_color).strong());
-                                if is_me {
-                                    ui.add(egui::DragValue::new(&mut status.id).range(0..=15));
-                                    ui.add(egui::DragValue::new(&mut status.ally).range(0..=15));
-                                    if ui
-                                        .add(egui::Button::new("Color").fill(if color != 0 { color_from_spring(color) } else { Color32::from_rgb(70, 80, 100) }))
-                                        .on_hover_text("Click to cycle team color")
-                                        .clicked()
-                                    {
-                                        color = next_color(color);
-                                    }
-                                    ui.checkbox(&mut status.ready, "");
-                                    ui.checkbox(&mut status.mode, "");
-                                    ui.add(egui::DragValue::new(&mut status.handicap).range(0..=100).suffix("%"));
-                                    ui.label(if m.username == info.host { "host" } else { "" });
-                                    my_status = status;
-                                    my_color = color;
-                                } else if cb.am_host {
-                                    let mut team = status.id;
-                                    let r_team = ui.add(egui::DragValue::new(&mut team).range(0..=15));
-                                    if r_team.changed() {
-                                        cmds.push(ClientCommand::ForceTeamNo { username: m.username.clone(), team });
-                                    }
-                                    let mut ally = status.ally;
-                                    let r_ally = ui.add(egui::DragValue::new(&mut ally).range(0..=15));
-                                    if r_ally.changed() {
-                                        cmds.push(ClientCommand::ForceAllyNo { username: m.username.clone(), ally });
-                                    }
-                                    if ui
-                                        .add(egui::Button::new("Color").fill(if color != 0 { color_from_spring(color) } else { Color32::from_rgb(70, 80, 100) }))
-                                        .clicked()
-                                    {
-                                        cmds.push(ClientCommand::ForceTeamColor {
-                                            username: m.username.clone(),
-                                            color: next_color(color),
+                                let user = self.state.users.get(&m.username);
+                                let rank = user.map(|u| u.status.rank).unwrap_or(8);
+                                let is_bot = user.is_some_and(|u| u.status.bot);
+                                let in_game = user.is_some_and(|u| u.status.ingame);
+                                let country = user.map(|u| u.country.clone()).unwrap_or_default();
+                                let rank_tex = if is_bot {
+                                    None
+                                } else {
+                                    Some(self.rank_texture(ui.ctx(), rank))
+                                };
+                                let player_resp = ui
+                                    .horizontal(|ui| {
+                                        if let Some(tex) = &rank_tex {
+                                            ui.add(
+                                                egui::Image::new(tex)
+                                                    .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                                            )
+                                            .on_hover_text(if rank <= 7 {
+                                                format!(
+                                                    "Rank: {}",
+                                                    crate::app::rank_name(rank)
+                                                )
+                                            } else {
+                                                "Rank: Unknown".to_string()
+                                            });
+                                        }
+                                        ui.label(
+                                            RichText::new(&m.username)
+                                                .color(name_color)
+                                                .strong(),
+                                        );
+                                        if in_game {
+                                            ui.label(
+                                                RichText::new("in game")
+                                                    .size(10.0)
+                                                    .color(Color32::from_rgb(120, 210, 140)),
+                                            )
+                                            .on_hover_text("Currently playing in a game");
+                                        }
+                                    })
+                                    .response;
+                                if cb.am_host && !is_me {
+                                    let uname = m.username.clone();
+                                    let status_for_menu = status;
+                                    player_resp.context_menu(|ui| {
+                                        ui.label(RichText::new("Host actions").strong());
+                                        ui.menu_button("Team", |ui| {
+                                            for team in 0..=15u8 {
+                                                if ui.button(team.to_string()).clicked() {
+                                                    cmds.push(ClientCommand::ForceTeamNo {
+                                                        username: uname.clone(),
+                                                        team,
+                                                    });
+                                                }
+                                            }
                                         });
-                                    }
-                                    ui.label(if status.ready { "yes" } else { "no" });
-                                    if ui.small_button(if status.mode { "Spec" } else { "Play" }).clicked() {
-                                        if status.mode {
-                                            cmds.push(ClientCommand::ForceSpectatorMode { username: m.username.clone() });
+                                        ui.menu_button("Ally", |ui| {
+                                            for ally in 0..=15u8 {
+                                                if ui.button(ally.to_string()).clicked() {
+                                                    cmds.push(ClientCommand::ForceAllyNo {
+                                                        username: uname.clone(),
+                                                        ally,
+                                                    });
+                                                }
+                                            }
+                                        });
+                                        ui.menu_button("Color", |ui| {
+                                            for c in BATTLE_COLOR_PALETTE {
+                                                let label = RichText::new("Color").color(
+                                                    color_from_spring(c),
+                                                );
+                                                if ui
+                                                    .add(egui::Button::new(label).fill(
+                                                        color_from_spring(c),
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    cmds.push(ClientCommand::ForceTeamColor {
+                                                        username: uname.clone(),
+                                                        color: c,
+                                                    });
+                                                }
+                                            }
+                                        });
+                                        ui.menu_button("Handicap", |ui| {
+                                            for v in [0u8, 25, 50, 75, 100] {
+                                                if ui.button(format!("{v}%")).clicked() {
+                                                    cmds.push(ClientCommand::Handicap {
+                                                        username: uname.clone(),
+                                                        value: v,
+                                                    });
+                                                }
+                                            }
+                                        });
+                                        if status_for_menu.mode
+                                            && ui.button("Force spectator").clicked()
+                                        {
+                                            cmds.push(ClientCommand::ForceSpectatorMode {
+                                                username: uname.clone(),
+                                            });
                                         }
-                                    }
-                                    let mut hc = status.handicap;
-                                    let r_hc = ui.add(egui::DragValue::new(&mut hc).range(0..=100));
-                                    if r_hc.changed() {
-                                        cmds.push(ClientCommand::Handicap { username: m.username.clone(), value: hc });
-                                    }
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("Kick").clicked() {
-                                            cmds.push(ClientCommand::KickFromBattle { username: m.username.clone() });
+                                        if ui.button("Kick from battle").clicked() {
+                                            cmds.push(ClientCommand::KickFromBattle {
+                                                username: uname.clone(),
+                                            });
                                         }
-                                        if ui.small_button("Ring").clicked() {
-                                            cmds.push(ClientCommand::Ring { username: m.username.clone() });
+                                        if ui.button("Ring").clicked() {
+                                            cmds.push(ClientCommand::Ring {
+                                                username: uname.clone(),
+                                            });
                                         }
                                     });
-                                } else {
-                                    ui.label(status.id.to_string());
-                                    ui.label(status.ally.to_string());
-                                    ui.label(" ");
-                                    ui.label(if status.ready { "yes" } else { "no" });
-                                    ui.label(if status.mode { "playing" } else { "spec" });
-                                    ui.label(format!("{}%", status.handicap));
-                                    ui.label(if m.username == info.host { "host" } else { "" });
                                 }
+
+                                let flag = self.flag_texture(ui.ctx(), &country);
+                                ui.add(
+                                    egui::Image::new(&flag)
+                                        .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                                )
+                                .on_hover_text(Self::country_tooltip(&country));
+
+                                let side_idx = status.side as usize;
+                                let side_name = battle_sides
+                                    .get(side_idx)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let side_tex = self
+                                    .battle_side_pictures
+                                    .get(&side_name.to_lowercase())
+                                    .cloned();
+                                if let Some(tex) = &side_tex {
+                                    ui.add(
+                                        egui::Image::new(tex)
+                                            .fit_to_exact_size(egui::vec2(18.0, 18.0)),
+                                    )
+                                    .on_hover_text(format!("Side: {side_name}"));
+                                } else if side_name.is_empty() {
+                                    ui.label("-");
+                                } else {
+                                    ui.label(side_name);
+                                }
+
+                                ui.label(status.id.to_string());
+                                ui.label(status.ally.to_string());
+                                paint_color_swatch(ui, color);
+                                ui.label(if status.ready { "ready" } else { "no" });
+                                ui.label(if status.mode { "playing" } else { "spec" });
+                                ui.label(format!("{}%", status.handicap));
+                                ui.label(if m.username == info.host { "host" } else { "" });
                                 ui.end_row();
                             }
 
                             // Bots
                             for bot in cb.bots.values() {
                                 let mut status = bot.status;
+                                let owned = bot.owner == my_name;
                                 ui.label(RichText::new(format!("[BOT] {}", bot.name)).italics());
-                                if cb.am_host || bot.owner == my_name {
+                                ui.label("");
+                                let bot_side_idx = status.side as usize;
+                                let bot_side_name = battle_sides
+                                    .get(bot_side_idx)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let bot_side_tex = self
+                                    .battle_side_pictures
+                                    .get(&bot_side_name.to_lowercase())
+                                    .cloned();
+                                if let Some(tex) = &bot_side_tex {
+                                    ui.add(
+                                        egui::Image::new(tex)
+                                            .fit_to_exact_size(egui::vec2(18.0, 18.0)),
+                                    )
+                                    .on_hover_text(format!("Side: {bot_side_name}"));
+                                } else if !bot_side_name.is_empty() {
+                                    ui.label(bot_side_name);
+                                } else {
+                                    ui.label("-");
+                                }
+                                if owned {
                                     let mut team = status.id;
                                     let r = ui.add(egui::DragValue::new(&mut team).range(0..=15));
                                     if r.changed() {
@@ -903,7 +989,11 @@ impl LobbyApp {
                                         });
                                     }
                                     if ui
-                                        .add(egui::Button::new("Color").fill(if bot.team_color != 0 { color_from_spring(bot.team_color) } else { Color32::from_rgb(70, 80, 100) }))
+                                        .add(egui::Button::new("Color").fill(if bot.team_color != 0 {
+                                            color_from_spring(bot.team_color)
+                                        } else {
+                                            Color32::from_rgb(70, 80, 100)
+                                        }))
                                         .clicked()
                                     {
                                         cmds.push(ClientCommand::UpdateBot {
@@ -912,19 +1002,21 @@ impl LobbyApp {
                                             team_color: next_color(bot.team_color),
                                         });
                                     }
-                                    ui.label(if status.ready { "yes" } else { "no" });
+                                    ui.label(if status.ready { "ready" } else { "no" });
                                     ui.label(if status.mode { "AI" } else { "spec" });
-                                    ui.label(" ");
+                                    ui.label(format!("{}%", status.handicap));
                                     if ui.small_button("Remove").clicked() {
-                                        cmds.push(ClientCommand::RemoveBot { name: bot.name.clone() });
+                                        cmds.push(ClientCommand::RemoveBot {
+                                            name: bot.name.clone(),
+                                        });
                                     }
                                 } else {
                                     ui.label(status.id.to_string());
                                     ui.label(status.ally.to_string());
-                                    ui.label(" ");
-                                    ui.label(if status.ready { "yes" } else { "no" });
-                                    ui.label("AI");
-                                    ui.label(" ");
+                                    paint_color_swatch(ui, bot.team_color);
+                                    ui.label(if status.ready { "ready" } else { "no" });
+                                    ui.label(if status.mode { "AI" } else { "spec" });
+                                    ui.label(format!("{}%", status.handicap));
                                     ui.label(format!("owner: {}", bot.owner));
                                 }
                                 ui.end_row();
@@ -933,12 +1025,245 @@ impl LobbyApp {
                 });
         });
 
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            // Spec / Unspec button: switch between playing and spectating.
+            let playing = my_status.mode;
+            let spec_label = if playing { "Spec" } else { "Unspec" };
+            let spec_fill = if playing {
+                Color32::from_rgb(75, 86, 108)
+            } else {
+                Color32::from_rgb(52, 120, 170)
+            };
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(spec_label)
+                            .strong()
+                            .color(Color32::from_rgb(240, 244, 250)),
+                    )
+                    .fill(spec_fill),
+                )
+                .on_hover_text(if playing {
+                    "Spectate instead of playing"
+                } else {
+                    "Join the players (stop spectating)"
+                })
+                .clicked()
+            {
+                my_status.mode = !my_status.mode;
+                persist_playing = Some(my_status.mode);
+            }
+
+            // Ready / Unready button: green to ready up, red to unready.
+            let ready = my_status.ready;
+            let ready_label = if ready { "Unready" } else { "Ready" };
+            let ready_fill = if ready {
+                Color32::from_rgb(185, 66, 66)
+            } else {
+                Color32::from_rgb(48, 145, 85)
+            };
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(ready_label)
+                            .strong()
+                            .color(Color32::from_rgb(245, 248, 252)),
+                    )
+                    .fill(ready_fill),
+                )
+                .clicked()
+            {
+                my_status.ready = !my_status.ready;
+            }
+
+            ui.separator();
+            ui.label("Team:");
+            egui::ComboBox::from_id_salt("battle_my_team_combo")
+                .selected_text(my_status.id.to_string())
+                .width(42.0)
+                .show_ui(ui, |ui| {
+                    for team in 0..=15u8 {
+                        ui.selectable_value(&mut my_status.id, team, team.to_string());
+                    }
+                });
+            ui.label("Ally:");
+            egui::ComboBox::from_id_salt("battle_my_ally_combo")
+                .selected_text(my_status.ally.to_string())
+                .width(42.0)
+                .show_ui(ui, |ui| {
+                    for ally in 0..=15u8 {
+                        ui.selectable_value(&mut my_status.ally, ally, ally.to_string());
+                    }
+                });
+
+            if !battle_sides.is_empty() {
+                ui.separator();
+                ui.label("Side:");
+                let current_idx = my_status.side as usize;
+                let current_name = battle_sides
+                    .get(current_idx)
+                    .cloned()
+                    .unwrap_or_else(|| "Side".to_string());
+                if let Some(tex) = self
+                    .battle_side_pictures
+                    .get(&current_name.to_lowercase())
+                    .cloned()
+                {
+                    ui.add(
+                        egui::Image::new(&tex).fit_to_exact_size(egui::vec2(18.0, 18.0)),
+                    );
+                }
+                egui::ComboBox::from_id_salt("battle_my_side_combo")
+                    .selected_text(current_name)
+                    .width(78.0)
+                    .show_ui(ui, |ui| {
+                        for (idx, side) in battle_sides.iter().enumerate() {
+                            if ui
+                                .selectable_label(my_status.side as usize == idx, side)
+                                .clicked()
+                            {
+                                my_status.side = idx as u8;
+                            }
+                        }
+                    });
+            }
+
+            ui.separator();
+            if ui
+                .add(
+                    egui::Button::new("")
+                        .fill(if my_color != 0 {
+                            color_from_spring(my_color)
+                        } else {
+                            Color32::from_rgb(70, 80, 100)
+                        })
+                        .min_size(egui::vec2(26.0, 18.0)),
+                )
+                .on_hover_text("Team color (click to cycle)")
+                .clicked()
+            {
+                my_color = next_color(my_color);
+            }
+            ui.add(
+                egui::DragValue::new(&mut my_status.handicap)
+                    .range(0..=100)
+                    .prefix("handicap ")
+                    .suffix("%"),
+            );
+
+            if ui
+                .button("Add Bot")
+                .on_hover_text("Add an AI bot to this battle")
+                .clicked()
+            {
+                self.battle_room.add_bot_open = true;
+            }
+        });
+
         if my_status != orig_my_status || my_color != my_color_initial {
             cmds.push(ClientCommand::MyBattleStatus { status: my_status, team_color: my_color });
             my_update = Some((my_status, my_color));
         }
-            });
 
+        if let Some(playing) = persist_playing {
+            if self.state.join_battle_as_player != playing {
+                self.state.join_battle_as_player = playing;
+                let _ = self.save_settings();
+            }
+        }
+        // Add Bot dialog.
+        let mut add_bot_open = self.battle_room.add_bot_open;
+        if add_bot_open {
+            let ctx = ui.ctx().clone();
+            let mut handled = false;
+            egui::Window::new("Add Bot")
+                .open(&mut add_bot_open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(320.0)
+                .show(&ctx, |ui| {
+                    egui::Grid::new("add_bot_dialog_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Name");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.battle_room.bot_name)
+                                    .desired_width(180.0),
+                            );
+                            ui.end_row();
+
+                            ui.label("AI");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.battle_room.bot_ai)
+                                    .desired_width(180.0)
+                                    .hint_text("NullAI|0.1"),
+                            );
+                            ui.end_row();
+
+                            ui.label("Team");
+                            ui.add(
+                                egui::DragValue::new(&mut self.battle_room.bot_team)
+                                    .range(0..=15),
+                            );
+                            ui.end_row();
+
+                            ui.label("Ally");
+                            ui.add(
+                                egui::DragValue::new(&mut self.battle_room.bot_ally)
+                                    .range(0..=15),
+                            );
+                            ui.end_row();
+
+                            ui.label("Color");
+                            if ui
+                                .add(egui::Button::new("Click to cycle").fill(
+                                    color_from_spring(
+                                        BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx
+                                            % BATTLE_COLOR_PALETTE.len()],
+                                    ),
+                                ))
+                                .clicked()
+                            {
+                                self.battle_room.bot_color_idx = (self.battle_room.bot_color_idx
+                                    + 1)
+                                    % BATTLE_COLOR_PALETTE.len();
+                            }
+                            ui.end_row();
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Add Bot").strong())).clicked() {
+                            let name = self.battle_room.bot_name.trim().to_string();
+                            let ai = self.battle_room.bot_ai.trim().to_string();
+                            if !name.is_empty() && !ai.is_empty() {
+                                let status = BattleStatus {
+                                    ready: true,
+                                    ally: self.battle_room.bot_ally,
+                                    handicap: 0,
+                                    mode: true,
+                                    sync: 1,
+                                    id: self.battle_room.bot_team,
+                                    side: 0,
+                                };
+                                cmds.push(ClientCommand::AddBot {
+                                    name,
+                                    status,
+                                    team_color: BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx
+                                        % BATTLE_COLOR_PALETTE.len()],
+                                    ai,
+                                });
+                                handled = true;
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            handled = true;
+                        }
+                    });
+                });
+            self.battle_room.add_bot_open = add_bot_open && !handled;
+        }
         if let Some((status, color)) = my_update {
             if let Some(cb_state) = self.state.current_battle.as_mut() {
                 if let Some(m) = cb_state.members.get_mut(&my_name) {

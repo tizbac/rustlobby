@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff06a"/>
+      <stop offset="0.45" stop-color="#ffd23a"/>
+      <stop offset="1" stop-color="#f08a18"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#dfe3ec"/>
+      <stop offset="1" stop-color="#9aa0ad"/>
+    </linearGradient>
+    <linearGradient id="purple" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b796ff"/>
+      <stop offset="1" stop-color="#6e46d8"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#48b8ff"/>
+      <stop offset="1" stop-color="#1266d4"/>
+    </linearGradient>
+    
+  </defs>
+  <path d="M16 3 H48 L43 25 H21 Z" fill="url(#gold)" stroke="#3b2c55" stroke-width="2"/><rect x="29" y="3" width="6" height="22" fill="#fff2a8"/><rect x="23" y="3" width="5" height="22" fill="#3aa9ff"/><rect x="36" y="3" width="5" height="22" fill="#3aa9ff"/><rect x="17" y="3" width="4" height="22" fill="#ffe24d"/><rect x="43" y="3" width="4" height="22" fill="#ffe24d"/><polygon points="32.0,24.0 37.0,38.1 52.0,38.5 40.1,47.6 44.3,62.0 32.0,53.5 19.7,62.0 23.9,47.6 12.0,38.5 27.0,38.1" fill="url(#gold)" stroke="#8d3000" stroke-width="3" stroke-linejoin="round"/>
+</svg>

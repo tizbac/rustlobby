@@ -96,6 +96,14 @@ pub struct GameInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidePicture {
+    pub side: String,
+    /// "png" or "bmp"
+    pub format: String,
+    pub data_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadedData {
     pub path: String,
     pub version: String,
@@ -118,6 +126,9 @@ pub enum WorkerOp {
     MapLayer { name: String, kind: String },
     GameInfo { name: String },
     ListSides { game: String },
+    ListSidePictures { game: String },
+    RefreshMap { name: String },
+    RefreshGame { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +160,9 @@ pub enum UnitsyncEvent {
     MapLayer(MapLayer),
     GameInfo(GameInfo),
     Sides(Vec<String>),
+    SidePictures(Vec<SidePicture>),
+    RefreshedMap(MapEntry),
+    RefreshedGame(GameEntry),
     Pong,
     Unloaded,
     Crashed(String),
@@ -274,6 +288,21 @@ impl UnitsyncClient {
     pub fn list_sides(&self, game: impl Into<String>) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListSides {
             game: game.into(),
+        }));
+    }
+    pub fn list_side_pictures(&self, game: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListSidePictures {
+            game: game.into(),
+        }));
+    }
+    pub fn refresh_map(&self, name: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::RefreshMap {
+            name: name.into(),
+        }));
+    }
+    pub fn refresh_game(&self, name: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::RefreshGame {
+            name: name.into(),
         }));
     }
 
@@ -700,6 +729,41 @@ fn handle_response(
                 });
             }
         },
+        WorkerOp::ListSidePictures { .. } => {
+            match serde_json::from_value::<Vec<SidePicture>>(resp.result) {
+                Ok(pics) => {
+                    let _ = evt.send(UnitsyncEvent::SidePictures(pics));
+                }
+                Err(e) => {
+                    let _ = evt.send(UnitsyncEvent::Error {
+                        op: "list_side_pictures".into(),
+                        message: format!("invalid response: {e}"),
+                    });
+                }
+            }
+        }
+        WorkerOp::RefreshMap { .. } => match serde_json::from_value::<MapEntry>(resp.result) {
+            Ok(entry) => {
+                let _ = evt.send(UnitsyncEvent::RefreshedMap(entry));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "refresh_map".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+        WorkerOp::RefreshGame { .. } => match serde_json::from_value::<GameEntry>(resp.result) {
+            Ok(entry) => {
+                let _ = evt.send(UnitsyncEvent::RefreshedGame(entry));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "refresh_game".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
     }
     let _ = tx;
 }
@@ -716,5 +780,8 @@ fn op_name(op: &WorkerOp) -> &'static str {
         WorkerOp::MapLayer { .. } => "map_layer",
         WorkerOp::GameInfo { .. } => "game_info",
         WorkerOp::ListSides { .. } => "list_sides",
+        WorkerOp::ListSidePictures { .. } => "list_side_pictures",
+        WorkerOp::RefreshMap { .. } => "refresh_map",
+        WorkerOp::RefreshGame { .. } => "refresh_game",
     }
 }

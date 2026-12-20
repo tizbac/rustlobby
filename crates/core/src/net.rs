@@ -222,7 +222,7 @@ struct TlsClient {
 
 impl TlsClient {
     fn new(host: &str) -> Result<Self, String> {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let provider = rustls::crypto::ring::default_provider();
         let config = ClientConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .map_err(|e| format!("TLS config: {e}"))?

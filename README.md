@@ -43,7 +43,7 @@ self-contained, swappable protocol crate.
 - **Direct downloads (no pr-downloader process)**
   - SpringFiles JSON search + mirror download with resume (HTTP Range), `.part` files, MD5 verification and progress/cancel
   - Rapid protocol implemented directly: `repos.gz`, per-repo `versions.gz`, `.sdp` package parsing/validation, `pool/<xx>/<md5>.gz`, gzipped bit-array POST to `streamer.cgi`, per-file gzip/MD5/CRC32/size validation, dependency resolution by package name
-  - Engine archive download and extraction to `<spring-root>/engine/<archive-name>` (extraction uses local `7z`/`unzip` when available; downloading itself is native Rust)
+  - Engine downloads search BAR's GitHub `beyond-all-reason/spring` releases first (matching SkyLobby), then fall back to SpringFiles; archives extract to `<spring-root>/engine/<archive-name>` (extraction uses local `7z`/`unzip` when available; downloading itself is native Rust)
   - Direct URL download, progress bars, cancellation, download queue, automatic UnitSync refresh / engine rescan after completion
 - **Protocol**
   - Wire format isolated in `crates/protocol`, behind the `LobbyProtocol` trait
@@ -145,6 +145,29 @@ RUSTLOBBY_UNITSYNC_WORKER=/tmp/us-worker.sh \
 
 Killing the worker process during that run prints `Crashed (lobby alive)` and
 then `Loaded` again, proving automatic worker restart/reload.
+
+## Packaging & releases
+
+- **Arch Linux**: `packaging/arch/PKGBUILD` builds and installs RustLobby with the
+  desktop launcher and hicolor icons:
+  ```bash
+  cd packaging/arch
+  makepkg -si
+  ```
+- **Debian 13 / Ubuntu**: build a release binary and package it locally:
+  ```bash
+  cargo build --release --locked --bin rustlobby
+  DEB_VARIANT=debian13 ./packaging/build-deb.sh
+  DEB_VARIANT=ubuntu24.04 ./packaging/build-deb.sh
+  ```
+  Packages are written to `dist/`. The `.deb` installs
+  `/usr/bin/rustlobby`, `/usr/share/applications/rustlobby.desktop` and
+  `/usr/share/icons/hicolor/*/apps/rustlobby.png` (plus the scalable SVG icon).
+- **Desktop launcher & icon**: `packaging/rustlobby.desktop` and
+  `packaging/icons/rustlobby*.png` / `.svg`.
+- **GitHub Actions**: `.github/workflows/release.yml` builds Debian 13, Ubuntu
+  24.04 and Arch Linux packages and attaches them to the GitHub Release when a
+  `v*` tag is pushed.
 
 ## Multiple engines
 

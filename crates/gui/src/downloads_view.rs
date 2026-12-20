@@ -576,13 +576,6 @@ impl LobbyApp {
 
     pub fn downloads_view(&mut self, ui: &mut egui::Ui) {
         ui.heading("Downloads");
-        ui.label(
-            RichText::new(
-                "Direct in-lobby downloader (no pr-downloader process): SpringFiles HTTP mirrors with MD5, Rapid SDP/pool streamer.cgi, engine archives.",
-            )
-            .size(11.0)
-            .weak(),
-        );
         ui.horizontal(|ui| {
             ui.label("Spring root");
             ui.add(
@@ -781,72 +774,215 @@ impl LobbyApp {
 
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Active downloads ({})", self.downloads.jobs.len())).strong());
-            if ui.button("Clear finished").clicked() {
+            ui.label(
+                RichText::new(format!("Downloads ({})", self.downloads.jobs.len()))
+                    .strong()
+                    .size(15.0),
+            );
+            if self.downloads.jobs.iter().any(|j| j.state != JobState::Running)
+                && ui.button("Clear finished").clicked()
+            {
                 self.downloads.jobs.retain(|j| j.state == JobState::Running);
             }
         });
+        ui.add_space(4.0);
         if self.downloads.jobs.is_empty() {
             ui.label(
                 RichText::new("No downloads yet. Search above or paste a direct URL.")
                     .italics()
                     .color(Color32::from_rgb(130, 140, 160)),
             );
-        }
-        let mut cancel_ids: Vec<u64> = Vec::new();
-        for job in self.downloads.jobs.iter_mut().rev() {
-            ui.horizontal_wrapped(|ui| {
-                match job.state {
-                    JobState::Running => ui.label(
-                        RichText::new("[..]")
-                            .monospace()
-                            .color(Color32::from_rgb(220, 180, 80)),
-                    ),
-                    JobState::Done => ui.label(
-                        RichText::new("[OK]")
-                            .monospace()
-                            .color(Color32::from_rgb(100, 200, 120)),
-                    ),
-                    JobState::Failed => ui.label(
-                        RichText::new("[ERR]")
-                            .monospace()
-                            .color(Color32::from_rgb(240, 100, 100)),
-                    ),
-                };
-                ui.label(RichText::new(&job.label).strong());
-                if job.state == JobState::Running {
-                    let frac = job
-                        .total
-                        .filter(|t| *t > 0)
-                        .map(|t| (job.bytes as f32 / t as f32).clamp(0.0, 1.0))
-                        .unwrap_or(0.0);
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .desired_width(220.0)
-                            .text(format!(
-                                "{} / {}",
-                                format_bytes(job.bytes),
-                                job.total
-                                    .map(format_bytes)
-                                    .unwrap_or_else(|| "?".into())
-                            )),
-                    );
-                    if ui.small_button("Cancel").clicked() {
-                        job.cancel.store(true, Ordering::Relaxed);
-                        cancel_ids.push(job.id);
-                    }
-                } else {
-                    ui.label(
-                        RichText::new(&job.message).color(if job.state == JobState::Done {
-                            Color32::from_rgb(160, 200, 175)
+        } else {
+            const C_STATUS: f32 = 104.0;
+            const C_NAME: f32 = 310.0;
+            const C_PROGRESS: f32 = 250.0;
+            const C_ACTION: f32 = 78.0;
+
+            let spacing = 8.0;
+            let detail_w = (ui.available_width()
+                - C_STATUS
+                - C_NAME
+                - C_PROGRESS
+                - C_ACTION
+                - spacing * 4.0
+                - 24.0)
+                .max(180.0);
+            let header_layout = egui::Layout::left_to_right(egui::Align::Center);
+            let cell_layout = egui::Layout::left_to_right(egui::Align::Center);
+
+            fn table_cell(
+                ui: &mut egui::Ui,
+                width: f32,
+                height: f32,
+                layout: egui::Layout,
+                add: impl FnOnce(&mut egui::Ui),
+            ) {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new().max_rect(rect).layout(layout),
+                );
+                add(&mut child);
+            }
+
+            let columns: [(&str, f32); 5] = [
+                ("Status", C_STATUS),
+                ("Download", C_NAME),
+                ("Progress", C_PROGRESS),
+                ("Details", detail_w),
+                ("Action", C_ACTION),
+            ];
+
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .id_salt("downloads_table_scroll")
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = spacing;
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = spacing;
+                            ui.horizontal(|ui| {
+                                for (label, width) in columns {
+                                    table_cell(ui, width, 22.0, header_layout, |ui| {
+                                        ui.label(
+                                            RichText::new(label)
+                                                .strong()
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(170, 184, 208)),
+                                        );
+                                    });
+                                }
+                            });
+                        });
+                    ui.separator();
+
+                    for (idx, job) in self.downloads.jobs.iter_mut().rev().enumerate() {
+                        let bg = if idx % 2 == 0 {
+                            Color32::from_rgb(22, 27, 37)
                         } else {
-                            Color32::from_rgb(240, 130, 130)
-                        }),
-                    );
-                }
-            });
+                            Color32::from_rgb(26, 32, 44)
+                        };
+                        let (state_text, state_color) = match job.state {
+                            JobState::Running => (
+                                "Downloading",
+                                Color32::from_rgb(235, 190, 105),
+                            ),
+                            JobState::Done => ("Completed", Color32::from_rgb(100, 200, 120)),
+                            JobState::Failed => ("Failed", Color32::from_rgb(240, 100, 100)),
+                        };
+                        let total = job
+                            .total
+                            .filter(|t| *t > 0)
+                            .unwrap_or(job.bytes.max(1));
+                        let frac = (job.bytes as f32 / total as f32).clamp(0.0, 1.0);
+                        egui::Frame::NONE
+                            .fill(bg)
+                            .corner_radius(3.0)
+                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = spacing;
+                                ui.horizontal(|ui| {
+                                    table_cell(
+                                        ui,
+                                        C_STATUS,
+                                        30.0,
+                                        cell_layout,
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(state_text)
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(state_color),
+                                            );
+                                        },
+                                    );
+
+                                    table_cell(ui, C_NAME, 30.0, cell_layout, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&job.label).strong(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&job.label);
+                                    });
+
+                                    table_cell(ui, C_PROGRESS, 30.0, cell_layout, |ui| {
+                                        match job.state {
+                                            JobState::Running | JobState::Done => {
+                                                let pct = (frac * 100.0).round() as u32;
+                                                let bar = egui::ProgressBar::new(frac)
+                                                    .desired_width(C_PROGRESS - 4.0)
+                                                    .text(format!(
+                                                        "{} / {}  ({}%)",
+                                                        format_bytes(job.bytes),
+                                                        if job.total.unwrap_or(0) > 0 {
+                                                            format_bytes(job.total.unwrap_or(0))
+                                                        } else {
+                                                            "?".into()
+                                                        },
+                                                        pct
+                                                    ));
+                                                ui.add(bar);
+                                            }
+                                            JobState::Failed => {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} / {}",
+                                                        format_bytes(job.bytes),
+                                                        job.total
+                                                            .map(format_bytes)
+                                                            .unwrap_or_else(|| "?".into())
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(Color32::from_rgb(190, 130, 130)),
+                                                );
+                                            }
+                                        }
+                                    });
+
+                                    table_cell(ui, detail_w, 30.0, cell_layout, |ui| {
+                                        let (text, color) = match job.state {
+                                            JobState::Done => (
+                                                job.message.clone(),
+                                                Color32::from_rgb(160, 200, 175),
+                                            ),
+                                            JobState::Failed => (
+                                                job.message.clone(),
+                                                Color32::from_rgb(240, 130, 130),
+                                            ),
+                                            JobState::Running => (
+                                                if job.message.is_empty() {
+                                                    "Downloading...".to_string()
+                                                } else {
+                                                    job.message.clone()
+                                                },
+                                                Color32::from_rgb(160, 175, 200),
+                                            ),
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&text).size(11.0).color(color),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&text);
+                                    });
+
+                                    table_cell(ui, C_ACTION, 30.0, cell_layout, |ui| {
+                                        if job.state == JobState::Running {
+                                            if ui.small_button("Cancel").clicked() {
+                                                job.cancel.store(true, Ordering::Relaxed);
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(3.0);
+                    }
+                });
         }
-        let _ = cancel_ids;
     }
 }
 

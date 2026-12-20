@@ -9,8 +9,11 @@ if (!(Test-Path $HostExe)) {
 $HostPath = ($HostExe -replace '\\', '\\')
 $ChromeJson = Join-Path $Dir "com.rustlobby.bridge.chromium.json"
 $FirefoxJson = Join-Path $Dir "com.rustlobby.bridge.firefox.json"
-(Get-Content (Join-Path $Dir "com.rustlobby.bridge.chromium.template.json") -Raw).Replace("__NATIVE_HOST_PATH__", $HostPath) | Set-Content -Encoding UTF8 $ChromeJson
-(Get-Content (Join-Path $Dir "com.rustlobby.bridge.firefox.template.json") -Raw).Replace("__NATIVE_HOST_PATH__", $HostPath) | Set-Content -Encoding UTF8 $FirefoxJson
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$chromeText = (Get-Content (Join-Path $Dir "com.rustlobby.bridge.chromium.template.json") -Raw).Replace("__NATIVE_HOST_PATH__", $HostPath)
+$firefoxText = (Get-Content (Join-Path $Dir "com.rustlobby.bridge.firefox.template.json") -Raw).Replace("__NATIVE_HOST_PATH__", $HostPath)
+[System.IO.File]::WriteAllText($ChromeJson, $chromeText, $utf8NoBom)
+[System.IO.File]::WriteAllText($FirefoxJson, $firefoxText, $utf8NoBom)
 $ChromeKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.rustlobby.bridge"
 New-Item -Path $ChromeKey -Force | Out-Null
 New-ItemProperty -Path $ChromeKey -Name "(Default)" -Value $ChromeJson -PropertyType String -Force | Out-Null

@@ -28,9 +28,10 @@
   <div id="bridge-banner">
     <h2>Browser bridge extension required</h2>
     <p>RustLobby runs fully in your browser, but Spring lobby servers use raw TCP/STLS, local maps/games use UnitSync, and launching Spring needs a native helper. Install the browser extension and its small native host helper for your OS.</p>
-    <p>1. Download the extension for your browser and load it (Chromium: <code>chrome://extensions</code> → Developer mode → Load unpacked after unzipping; Firefox: <code>about:debugging</code> → This Firefox → Load Temporary Add-on with <code>manifest.json</code>).<br>
-       2. Download the native host for your OS, unzip it and run <code>./install-native-host.sh</code> (Linux) or <code>install-native-host.bat</code> (Windows).<br>
-       3. Click “I installed it” and refresh if needed.</p>
+    <p>1. Download the extension zip for your browser and unzip it. The zip includes the native host helper in its <code>native-host/</code> folder.<br>
+       2. Run <code>native-host/install-native-host.sh</code> (Linux) or <code>native-host/install-native-host.bat</code> (Windows) from the unzipped folder — it installs the native messaging host for your current user only.<br>
+       3. Load the extension folder in your browser (Chromium: <code>chrome://extensions</code> → Developer mode → Load unpacked; Firefox: <code>about:debugging</code> → This Firefox → Load Temporary Add-on → pick <code>manifest.json</code>).<br>
+       4. Click “I installed it” and refresh if needed.</p>
     <div class="row">
       <a class="btn" id="dl-chromium" href="extensions/rustlobby-chromium-extension.zip" download>Download Chromium extension (.zip)</a>
       <a class="btn secondary" id="dl-firefox" href="extensions/rustlobby-firefox-extension.zip" download>Download Firefox extension (.zip)</a>

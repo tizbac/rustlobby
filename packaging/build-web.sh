@@ -61,11 +61,9 @@ mkdir -p "$DIST_WEB/extensions" "$DIST_WEB/native" "$BUILD_DIR/extensions/chromi
 cp crates/gui/web/index.html "$DIST_WEB/index.html"
 cp packaging/icons/rustlobby-128.png "$DIST_WEB/icon.png"
 
-# Extension zips.
+# Extension source files.
 cp extension/chromium/manifest.json extension/chromium/background.js extension/chromium/content.js extension/chromium/icon*.png "$BUILD_DIR/extensions/chromium/"
 cp extension/firefox/manifest.json extension/firefox/background.js extension/firefox/content.js extension/firefox/icon*.png "$BUILD_DIR/extensions/firefox/"
-(cd "$BUILD_DIR/extensions/chromium" && zip -q -r "$DIST_WEB/extensions/rustlobby-chromium-extension.zip" .)
-(cd "$BUILD_DIR/extensions/firefox" && zip -q -r "$DIST_WEB/extensions/rustlobby-firefox-extension.zip" .)
 
 # Native host package (Linux x86_64).
 if [[ -x "$ROOT_DIR/target/release/rustlobby-native-host" ]]; then
@@ -83,9 +81,13 @@ TXT
     mkdir -p "$DIST_WEB/native"
     cp "$NATIVE_DIR/install-native-host.sh" "$DIST_WEB/native/"
     cp "$NATIVE_DIR/README.txt" "$DIST_WEB/native/"
-    cp "$NATIVE_DIR"/com.rustlobby.bridge.*.json "$DIST_WEB/native/"
     tar -C "$NATIVE_DIR" -czf "$DIST_WEB/native/rustlobby-native-host-linux-x86_64.tar.gz" \
         rustlobby-native-host install-native-host.sh com.rustlobby.bridge.chromium.json com.rustlobby.bridge.firefox.json README.txt
+    for extdir in "$BUILD_DIR/extensions/chromium" "$BUILD_DIR/extensions/firefox"; do
+        mkdir -p "$extdir/native-host"
+        cp "$NATIVE_DIR/rustlobby-native-host" "$NATIVE_DIR/install-native-host.sh" \
+           "$NATIVE_DIR"/com.rustlobby.bridge.*.json "$NATIVE_DIR/README.txt" "$extdir/native-host/"
+    done
 fi
 
 # Native host package (Windows x86_64, cross-compiled when available).
@@ -99,7 +101,16 @@ if [[ -n "$WIN_HOST_BIN" && -f "$WIN_HOST_BIN" ]]; then
     mkdir -p "$DIST_WEB/native"
     cp "$WIN_DIR/install-native-host.ps1" "$WIN_DIR/install-native-host.bat" "$WIN_DIR/README-windows.txt" "$DIST_WEB/native/"
     (cd "$WIN_DIR" && zip -q -r "$DIST_WEB/native/rustlobby-native-host-windows-x86_64.zip" .)
+    for extdir in "$BUILD_DIR/extensions/chromium" "$BUILD_DIR/extensions/firefox"; do
+        mkdir -p "$extdir/native-host"
+        cp "$WIN_DIR/install-native-host.ps1" "$WIN_DIR/install-native-host.bat" "$WIN_DIR/README-windows.txt" \
+           "$WIN_DIR/rustlobby-native-host.exe" "$WIN_DIR"/com.rustlobby.bridge.*.template.json "$extdir/native-host/"
+    done
 fi
+
+# Extension zips (include bundled native-host folder).
+(cd "$BUILD_DIR/extensions/chromium" && zip -q -r "$DIST_WEB/extensions/rustlobby-chromium-extension.zip" .)
+(cd "$BUILD_DIR/extensions/firefox" && zip -q -r "$DIST_WEB/extensions/rustlobby-firefox-extension.zip" .)
 
 # Deployable zip (index.html at zip root).
 rm -f "$ROOT_DIR/dist/rustlobby-web-${VERSION}.zip"

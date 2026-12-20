@@ -686,9 +686,10 @@ pub fn draw_terrain_3d(
     let (cp, sp) = ((*pitch).cos(), (*pitch).sin());
     let scale = size * 0.40 * *zoom;
     let center = rect.center() + egui::vec2(0.0, size * 0.04);
-    // Use the real vertical world scale relative to the map's world width
-    // instead of a fixed exaggeration, so flat maps look flat and tall maps
-    // keep realistic proportions. Heightmap samples map linearly across
+    // Scale heights from the map's real world vertical range relative to its
+    // world width, with a consistent 4x vertical exaggeration so relief stays
+    // legible in the small preview while flat and tall maps keep their true
+    // relative proportions. Heightmap samples map linearly across
     // [min_height, max_height]; normalize to the sampled extent so the peak
     // uses the full geometry range.
     let world_span = if hm.map_width > 0 && hm.map_height > 0 {
@@ -705,10 +706,12 @@ pub fn draw_terrain_3d(
     };
     let sampled_world_span = (range / (u16::MAX as f32)) * declared_span;
     let height_scale = if declared_span > 0.0 {
-        // Full preview width is 2.0 normalized units.
-        (2.0 * sampled_world_span / world_span).clamp(0.02, 1.6)
+        // Full preview width is 2.0 normalized units; 4x vertical
+        // exaggeration keeps typical map relief visible at preview size.
+        const HEIGHT_EXAGGERATION: f32 = 4.0;
+        (2.0 * sampled_world_span / world_span * HEIGHT_EXAGGERATION).clamp(0.05, 1.15)
     } else {
-        0.2
+        0.35
     };
     let ln = (-0.45f32 * -0.45 + 0.78 * 0.78 + 0.43 * 0.43).sqrt();
     let light = (-0.45 / ln, 0.78 / ln, 0.43 / ln);

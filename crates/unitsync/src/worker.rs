@@ -410,6 +410,10 @@ impl UnitSyncLib {
 
     fn map_preview(&self, name: &str, mip_level: i32) -> Result<MapPreview, String> {
         let mip_level = mip_level.clamp(0, 8);
+        let (map_width, map_height) = self
+            .map_info(name)
+            .map(|i| (i.width.max(0) as u32, i.height.max(0) as u32))
+            .unwrap_or((0, 0));
         let get_minimap = self.get::<GetMinimapFn>(b"GetMinimap\0")?;
         let cname = CString::new(name).map_err(|_| "invalid map name".to_string())?;
         let dim = (1024u32 >> mip_level) as usize;
@@ -430,6 +434,8 @@ impl UnitSyncLib {
                 width: dim as u32,
                 height: dim as u32,
                 mip_level,
+                map_width,
+                map_height,
                 rgb565_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
             })
         }

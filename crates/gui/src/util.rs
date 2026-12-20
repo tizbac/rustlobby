@@ -494,11 +494,33 @@ pub fn startbox_color(ally: u8) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Fit a rectangle with the given aspect ratio (width/height) inside `outer`,
+/// centered. Used to letterbox rectangular map previews with black padding
+/// instead of stretching them into a square.
+pub fn fit_aspect_rect(outer: egui::Rect, aspect: f32) -> egui::Rect {
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect.clamp(0.05, 20.0)
+    } else {
+        1.0
+    };
+    let outer_aspect = outer.width() / outer.height().max(0.001);
+    if aspect > outer_aspect {
+        let h = outer.width() / aspect;
+        let y = outer.center().y - h * 0.5;
+        egui::Rect::from_min_size(egui::pos2(outer.left(), y), egui::vec2(outer.width(), h))
+    } else {
+        let w = outer.height() * aspect;
+        let x = outer.center().x - w * 0.5;
+        egui::Rect::from_min_size(egui::pos2(x, outer.top()), egui::vec2(w, outer.height()))
+    }
+}
+
 /// Draw a minimap preview (or placeholder) with optional start rectangle overlays.
-/// Returns the interaction response for the image rect.
+/// Rectangular maps are fitted inside the square slot with black padding.
+/// Returns the interaction response for the actual map image rect.
 pub fn draw_map_preview(
     ui: &mut egui::Ui,
-    preview: Option<&egui::TextureHandle>,
+    preview: Option<&crate::app::MapPreviewTex>,
     map_name: &str,
     size: f32,
     start_rects: Option<&std::collections::BTreeMap<u8, StartRect>>,
@@ -508,16 +530,18 @@ pub fn draw_map_preview(
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), sense);
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, Color32::from_rgb(12, 16, 24));
-    if let Some(p) = preview {
+    let (slot, _slot_resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(slot);
+    painter.rect_filled(slot, 4.0, Color32::BLACK);
+    let rect = if let Some(p) = preview {
+        let image_rect = fit_aspect_rect(slot, p.aspect);
         painter.image(
-            p.id(),
-            rect,
+            p.texture.id(),
+            image_rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        image_rect
     } else {
         let text = if map_name.trim().is_empty() {
             "No map"
@@ -527,18 +551,24 @@ pub fn draw_map_preview(
             map_name
         };
         painter.text(
-            rect.center(),
+            slot.center(),
             egui::Align2::CENTER_CENTER,
             text,
             egui::FontId::proportional(11.0),
             Color32::from_rgb(140, 150, 170),
         );
-    }
+        slot
+    };
     painter.rect_stroke(
-        rect,
+        slot,
         4.0,
         egui::Stroke::new(1.0, Color32::from_rgb(55, 66, 88)),
         egui::StrokeKind::Inside,
+    );
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("map_preview_interact", map_name, size as i32)),
+        sense,
     );
     if let Some(rects) = start_rects {
         let now = ui.ctx().input(|i| i.time);
@@ -578,7 +608,7 @@ pub fn draw_map_preview(
 /// Drag rotates, mouse wheel zooms.
 pub fn draw_terrain_3d(
     ui: &mut egui::Ui,
-    minimap: Option<&egui::TextureHandle>,
+    minimap: Option<&crate::app::MapPreviewTex>,
     height: Option<&crate::app::HeightmapRaw>,
     map_name: &str,
     size: f32,
@@ -600,7 +630,7 @@ pub fn draw_terrain_3d(
             *zoom = (*zoom * (1.0 + scroll * 0.0015)).clamp(0.45, 2.6);
         }
     }
-    let (Some(tex), Some(hm)) = (minimap, height) else {
+    let (Some(preview), Some(hm)) = (minimap, height) else {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -642,6 +672,16 @@ pub fn draw_terrain_3d(
     let range = (max_h.saturating_sub(min_h)).max(1) as f32;
 
     let n: usize = 56;
+    let map_aspect = if hw > 1 && hh > 1 {
+        (hw - 1) as f32 / (hh - 1) as f32
+    } else {
+        preview.aspect
+    };
+    let (half_w, half_h) = if map_aspect >= 1.0 {
+        (1.0, 1.0 / map_aspect)
+    } else {
+        (map_aspect, 1.0)
+    };
     let (cy, sy) = ((*yaw).cos(), (*yaw).sin());
     let (cp, sp) = ((*pitch).cos(), (*pitch).sin());
     let scale = size * 0.40 * *zoom;
@@ -658,8 +698,8 @@ pub fn draw_terrain_3d(
             let u = i as f32 / n as f32;
             let hn = ((sample(u, v) - min_h as f32) / range).clamp(0.0, 1.0);
             heights.push(hn);
-            let x = u * 2.0 - 1.0;
-            let z = v * 2.0 - 1.0;
+            let x = (u * 2.0 - 1.0) * half_w;
+            let z = (v * 2.0 - 1.0) * half_h;
             let y = hn * height_scale;
             let x1 = x * cy - z * sy;
             let z1 = x * sy + z * cy;
@@ -689,7 +729,7 @@ pub fn draw_terrain_3d(
     }
     cells.sort_by(|a, b| a.depth.partial_cmp(&b.depth).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut mesh = egui::Mesh::with_texture(tex.id());
+    let mut mesh = egui::Mesh::with_texture(preview.texture.id());
     mesh.reserve_vertices(n * n * 4);
     mesh.reserve_triangles(n * n * 2);
     for cell in cells {

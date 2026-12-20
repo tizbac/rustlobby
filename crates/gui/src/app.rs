@@ -356,8 +356,11 @@ pub enum GameExitMsg {
     },
 }
 
+#[derive(Clone)]
 pub struct MapPreviewTex {
     pub texture: egui::TextureHandle,
+    /// width / height of the actual map (1.0 for square/unknown).
+    pub aspect: f32,
 }
 
 pub fn map_key(name: &str) -> String {
@@ -772,10 +775,8 @@ impl LobbyApp {
         self.unitsync.map_layer(canonical, kind.to_string());
     }
 
-    pub fn map_layer_texture(&self, name: &str, kind: &str) -> Option<&egui::TextureHandle> {
-        self.map_layers
-            .get(&(map_key(name), kind.to_string()))
-            .map(|l| &l.texture)
+    pub fn map_layer_texture(&self, name: &str, kind: &str) -> Option<&MapPreviewTex> {
+        self.map_layers.get(&(map_key(name), kind.to_string()))
     }
 
     pub fn map_height_raw(&self, name: &str) -> Option<&HeightmapRaw> {
@@ -1176,7 +1177,12 @@ impl LobbyApp {
                             image,
                             egui::TextureOptions::LINEAR,
                         );
-                        self.map_previews.insert(key, MapPreviewTex { texture });
+                        let aspect = if preview.map_width > 0 && preview.map_height > 0 {
+                            preview.map_width as f32 / preview.map_height as f32
+                        } else {
+                            1.0
+                        };
+                        self.map_previews.insert(key, MapPreviewTex { texture, aspect });
                     }
                     Err(e) => {
                         self.map_preview_failed.insert(key);
@@ -1197,7 +1203,13 @@ impl LobbyApp {
                             image,
                             egui::TextureOptions::LINEAR,
                         );
-                        self.map_layers.insert(key.clone(), MapPreviewTex { texture });
+                        let aspect = if layer.height > 0 {
+                            layer.width as f32 / layer.height as f32
+                        } else {
+                            1.0
+                        };
+                        self.map_layers
+                            .insert(key.clone(), MapPreviewTex { texture, aspect });
                         if layer.kind == "height" {
                             if let Some(raw_b64) = &layer.raw16_b64 {
                                 if let Ok(raw) = base64::engine::general_purpose::STANDARD

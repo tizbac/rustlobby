@@ -59,6 +59,11 @@ pub struct MapPreview {
     pub width: u32,
     pub height: u32,
     pub mip_level: i32,
+    /// Actual map dimensions (for preserving aspect ratio; 0 if unknown).
+    #[serde(default)]
+    pub map_width: u32,
+    #[serde(default)]
+    pub map_height: u32,
     /// Base64 of raw little-endian RGB565 pixels (width*height*2 bytes).
     pub rgb565_b64: String,
 }

@@ -218,7 +218,7 @@ impl LobbyApp {
                         if !filter.is_empty() && !hay.contains(&filter) {
                             continue;
                         }
-                        let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
+                        let preview_tex = self.map_preview(&b.map).cloned();
                         let preview_failed = self.map_preview_failed_for(&b.map);
                         let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
                         let game_missing = self.usync.loaded && !self.game_is_installed(&b.mod_name);
@@ -286,9 +286,12 @@ impl LobbyApp {
                                                 Color32::from_rgb(12, 16, 24),
                                             );
                                             if let Some(tex) = &preview_tex {
+                                                let image_rect = crate::util::fit_aspect_rect(
+                                                    rect, tex.aspect,
+                                                );
                                                 painter.image(
-                                                    tex.id(),
-                                                    rect,
+                                                    tex.texture.id(),
+                                                    image_rect,
                                                     egui::Rect::from_min_max(
                                                         egui::pos2(0.0, 0.0),
                                                         egui::pos2(1.0, 1.0),
@@ -467,7 +470,7 @@ impl LobbyApp {
         if let Some(id) = self.battle_list.selected_battle {
             if let Some(b) = self.state.battles.get(&id).cloned() {
                 self.request_map_preview(&b.map);
-                let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
+                let preview_tex = self.map_preview(&b.map).cloned();
                 let map_missing = self.usync.loaded && !self.map_is_installed(&b.map);
                 let game_missing = self.usync.loaded && !self.game_is_installed(&b.mod_name);
                 let map_download_frac = self.map_download_progress(&b.map);
@@ -644,7 +647,7 @@ impl LobbyApp {
         if form.open && !form.map_name.trim().is_empty() {
             self.request_map_preview(&form.map_name);
         }
-        let host_preview_tex = self.map_preview(&form.map_name).map(|p| p.texture.clone());
+        let host_preview_tex = self.map_preview(&form.map_name).cloned();
         let host_map_missing = !form.map_name.trim().is_empty()
             && self.usync.loaded
             && !self.map_is_installed(&form.map_name);

@@ -212,13 +212,9 @@ impl LobbyApp {
             MapPreviewTab::Preview3D => self.request_map_layer(&info.map, "height"),
             MapPreviewTab::Map => {}
         }
-        let minimap_tex = self.map_preview(&info.map).map(|p| p.texture.clone());
-        let height_tex = self
-            .map_layer_texture(&info.map, "height")
-            .map(|t| t.clone());
-        let metal_tex = self
-            .map_layer_texture(&info.map, "metal")
-            .map(|t| t.clone());
+        let minimap_tex = self.map_preview(&info.map).cloned();
+        let height_tex = self.map_layer_texture(&info.map, "height").cloned();
+        let metal_tex = self.map_layer_texture(&info.map, "metal").cloned();
         let height_raw = self.map_height_raw(&info.map).cloned();
         let battle_map_missing = self.usync.loaded
             && !self.map_is_installed(&info.map)

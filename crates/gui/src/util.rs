@@ -111,7 +111,7 @@ pub fn format_bytes(n: u64) -> String {
 
 pub fn render_irc_text(ui: &mut egui::Ui, text: &str, base_color: Color32, use_irc_colors: bool) {
     if !use_irc_colors {
-        ui.label(RichText::new(strip_irc(text)).color(base_color));
+        ui.label(RichText::new(strip_irc(text)).monospace().color(base_color));
         return;
     }
     let spans = parse_irc(text);
@@ -127,7 +127,7 @@ pub fn render_irc_text(ui: &mut egui::Ui, text: &str, base_color: Color32, use_i
             fg = bg.unwrap_or(Color32::from_rgb(12, 16, 24));
             bg = Some(old_fg);
         }
-        let mut rich = RichText::new(span.text).color(fg);
+        let mut rich = RichText::new(span.text).monospace().color(fg);
         if span.bold {
             rich = rich.strong();
         }
@@ -171,6 +171,7 @@ pub fn draw_chat_line(
                 let who = line.username.as_deref().unwrap_or("");
                 ui.label(
                     RichText::new(format!("* {who} has joined"))
+                        .monospace()
                         .italics()
                         .color(Color32::from_rgb(100, 175, 120)),
                 );
@@ -184,16 +185,18 @@ pub fn draw_chat_line(
                 };
                 ui.label(
                     RichText::new(format!("* {who} has left{suffix}"))
+                        .monospace()
                         .italics()
                         .color(Color32::from_rgb(180, 120, 115)),
                 );
             }
             ChatKind::Info => {
-                ui.label(RichText::new(&line.text).italics().color(muted));
+                ui.label(RichText::new(&line.text).monospace().italics().color(muted));
             }
             ChatKind::Error => {
                 ui.label(
                     RichText::new(&line.text)
+                        .monospace()
                         .strong()
                         .color(Color32::from_rgb(245, 100, 100)),
                 );
@@ -210,10 +213,10 @@ pub fn draw_chat_line(
                 let is_me = !my_username.is_empty() && who.eq_ignore_ascii_case(my_username);
                 let name_color = user_name_color(who, is_me, team_color);
                 if line.kind == ChatKind::Action {
-                    ui.label(RichText::new(format!("* {who}")).strong().color(name_color));
-                    ui.label(RichText::new("").color(base_text));
+                    ui.label(RichText::new(format!("* {who}")).monospace().strong().color(name_color));
+                    ui.label(RichText::new("").monospace().color(base_text));
                 } else {
-                    ui.label(RichText::new(format!("{who}:")).strong().color(name_color));
+                    ui.label(RichText::new(format!("{who}:")).monospace().strong().color(name_color));
                 }
                 let text_color = if is_me {
                     Color32::from_rgb(205, 220, 245)

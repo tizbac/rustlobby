@@ -143,7 +143,7 @@ impl LobbyApp {
                 ui.label("UnitSync not loaded");
             } else {
                 ui.label(
-                    RichText::new(if map_installed { "map ✓" } else { "map missing" })
+                    RichText::new(if map_installed { "map OK" } else { "map missing" })
                         .color(if map_installed {
                             Color32::from_rgb(100, 200, 120)
                         } else {
@@ -154,7 +154,7 @@ impl LobbyApp {
                     find_map = true;
                 }
                 ui.label(
-                    RichText::new(if game_installed { "game ✓" } else { "game missing" })
+                    RichText::new(if game_installed { "game OK" } else { "game missing" })
                         .color(if game_installed {
                             Color32::from_rgb(100, 200, 120)
                         } else {
@@ -166,7 +166,7 @@ impl LobbyApp {
                 }
                 ui.label(
                     RichText::new(if engine_installed {
-                        "engine ✓"
+                        "engine OK"
                     } else {
                         "engine missing"
                     })
@@ -202,6 +202,66 @@ impl LobbyApp {
         }
         ui.separator();
 
+        // Always-visible battle chat at the bottom of the battle room.
+        let my_for_chat = my_name.clone();
+        let use_irc = self.chat.show_irc_colors;
+        let chat_messages: Vec<_> = cb.chat.iter().cloned().collect();
+        let members_colors: std::collections::HashMap<String, i32> = cb
+            .members
+            .iter()
+            .map(|(name, m)| (name.clone(), m.team_color))
+            .collect();
+        egui::Panel::bottom("battle_room_chat_panel")
+            .resizable(true)
+            .default_size(140.0)
+            .min_size(90.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Battle chat").strong());
+                    ui.label(
+                        RichText::new("SAYBATTLE / SAYBATTLEEX")
+                            .size(10.0)
+                            .weak(),
+                    );
+                });
+                let input_h = 30.0;
+                let scroll_h = (ui.available_height() - input_h - 4.0).max(36.0);
+                scroll_chat(
+                    ui,
+                    "battle_room_chat_scroll",
+                    &chat_messages,
+                    &my_for_chat,
+                    use_irc,
+                    &members_colors,
+                    scroll_h,
+                );
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.battle_room.chat_input)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width((ui.available_width() - 70.0).max(120.0))
+                            .hint_text("Battle chat (/me action...)"),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter || ui.button("Send").clicked() {
+                        let text = std::mem::take(&mut self.battle_room.chat_input);
+                        let trimmed = text.trim().to_string();
+                        if !trimmed.is_empty() {
+                            let chat_cmds = self.state.commands_for_input(
+                                self.protocol.as_ref(),
+                                &ChatTarget::Battle,
+                                &trimmed,
+                            );
+                            cmds.extend(chat_cmds);
+                        }
+                    }
+                });
+            });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("battle_room_main_scroll")
+            .show(ui, |ui| {
         // ----- Map preview with 4 tabs: Map, Height, Metal, 3D -----
         self.request_map_preview(&info.map);
         match self.battle_room.preview_tab {
@@ -223,7 +283,7 @@ impl LobbyApp {
         let mut remove_rect_ally: Option<u8> = None;
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(318.0, 340.0),
+                egui::vec2(310.0, 245.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.horizontal(|ui| {
@@ -251,7 +311,7 @@ impl LobbyApp {
                                 ui,
                                 minimap_tex.as_ref(),
                                 &info.map,
-                                280.0,
+                                160.0,
                                 Some(&cb.start_rects),
                             );
                             if cb.am_host {
@@ -337,7 +397,7 @@ impl LobbyApp {
                                 ui,
                                 height_tex.as_ref(),
                                 &info.map,
-                                280.0,
+                                160.0,
                                 None,
                             );
                             ui.label(
@@ -351,7 +411,7 @@ impl LobbyApp {
                                 ui,
                                 metal_tex.as_ref(),
                                 &info.map,
-                                280.0,
+                                160.0,
                                 None,
                             );
                             ui.label(
@@ -366,7 +426,7 @@ impl LobbyApp {
                                 minimap_tex.as_ref(),
                                 height_raw.as_ref(),
                                 &info.map,
-                                280.0,
+                                160.0,
                                 &mut self.battle_room.terrain_yaw,
                                 &mut self.battle_room.terrain_pitch,
                                 &mut self.battle_room.terrain_zoom,
@@ -403,7 +463,15 @@ impl LobbyApp {
                 } else {
                     for (ally, r) in &cb.start_rects {
                         ui.horizontal(|ui| {
-                            ui.colored_label(crate::util::startbox_color(*ally), "■");
+                            let (swatch, _) = ui.allocate_exact_size(
+                                egui::vec2(12.0, 12.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                swatch,
+                                2.0,
+                                crate::util::startbox_color(*ally),
+                            );
                             ui.label(format!(
                                 "Ally {ally}: left {} top {} right {} bottom {}",
                                 r.left, r.top, r.right, r.bottom
@@ -417,11 +485,39 @@ impl LobbyApp {
                 if cb.am_host {
                     ui.label(
                         RichText::new(format!(
-                            "Drag on the Map tab to draw a start box for ally {} (change ally with the controls below).",
+                            "Drag on the Map tab to draw a start box for ally {}.",
                             self.battle_room.rect_ally
                         ))
                         .size(11.0)
                         .color(Color32::from_rgb(160, 175, 200)),
+                    );
+                    ui.add_space(3.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Ally");
+                        ui.add(egui::DragValue::new(&mut self.battle_room.rect_ally).range(0..=15));
+                        for (label, val) in [
+                            ("L", &mut self.battle_room.rect_left),
+                            ("T", &mut self.battle_room.rect_top),
+                            ("R", &mut self.battle_room.rect_right),
+                            ("B", &mut self.battle_room.rect_bottom),
+                        ] {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(val).range(0..=200));
+                        }
+                        if ui.button("Add/Update box").clicked() {
+                            startrect_cmd = Some(ClientCommand::AddStartRect {
+                                ally: self.battle_room.rect_ally,
+                                left: self.battle_room.rect_left,
+                                top: self.battle_room.rect_top,
+                                right: self.battle_room.rect_right,
+                                bottom: self.battle_room.rect_bottom,
+                            });
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Start box coordinates are 0..200 (map fraction * 2).")
+                            .size(10.0)
+                            .weak(),
                     );
                 }
                 ui.add_space(4.0);
@@ -532,9 +628,77 @@ impl LobbyApp {
         let mut my_color = my_color_initial;
         let orig_my_status = my_status;
 
-        ui.collapsing(format!("Players & Bots ({})", members.len() + cb.bots.len()), |ui| {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Players & Bots ({})",
+                    members.len() + cb.bots.len()
+                ))
+                .strong()
+                .size(15.0),
+            );
+            if members.is_empty() {
+                ui.label(
+                    RichText::new("waiting for CLIENTBATTLESTATUS...")
+                        .italics()
+                        .color(Color32::from_rgb(150, 165, 190)),
+                );
+            }
+        });
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(20, 25, 34))
+            .corner_radius(5.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Add bot:").strong());
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.battle_room.bot_name).desired_width(95.0));
+                ui.label("AI");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.battle_room.bot_ai)
+                        .desired_width(140.0)
+                        .hint_text("NullAI|0.1"),
+                );
+                ui.label("Team");
+                ui.add(egui::DragValue::new(&mut self.battle_room.bot_team).range(0..=15));
+                ui.label("Ally");
+                ui.add(egui::DragValue::new(&mut self.battle_room.bot_ally).range(0..=15));
+                if ui
+                    .add(egui::Button::new("Color").fill(color_from_spring(
+                        BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx % BATTLE_COLOR_PALETTE.len()],
+                    )))
+                    .clicked()
+                {
+                    self.battle_room.bot_color_idx =
+                        (self.battle_room.bot_color_idx + 1) % BATTLE_COLOR_PALETTE.len();
+                }
+                if ui.button("Add Bot").clicked() {
+                    let name = self.battle_room.bot_name.trim().to_string();
+                    let ai = self.battle_room.bot_ai.trim().to_string();
+                    if !name.is_empty() && !ai.is_empty() {
+                        let status = BattleStatus {
+                            ready: true,
+                            ally: self.battle_room.bot_ally,
+                            handicap: 0,
+                            mode: true,
+                            sync: 1,
+                            id: self.battle_room.bot_team,
+                            side: 0,
+                        };
+                        cmds.push(ClientCommand::AddBot {
+                            name,
+                            status,
+                            team_color: BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx % BATTLE_COLOR_PALETTE.len()],
+                            ai,
+                        });
+                    }
+                }
+            });
+            ui.separator();
             egui::ScrollArea::vertical()
-                .max_height(260.0)
+                .max_height(170.0)
                 .id_salt("battle_members_scroll")
                 .show(ui, |ui| {
                     egui::Grid::new("battle_members_grid")
@@ -627,7 +791,7 @@ impl LobbyApp {
                             // Bots
                             for bot in cb.bots.values() {
                                 let mut status = bot.status;
-                                ui.label(RichText::new(format!("🤖 {}", bot.name)).italics());
+                                ui.label(RichText::new(format!("[BOT] {}", bot.name)).italics());
                                 if cb.am_host || bot.owner == my_name {
                                     let mut team = status.id;
                                     let r = ui.add(egui::DragValue::new(&mut team).range(0..=15));
@@ -678,53 +842,6 @@ impl LobbyApp {
                             }
                         });
                 });
-
-            ui.separator();
-            ui.label(RichText::new("Add bot").strong());
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut self.battle_room.bot_name).desired_width(100.0));
-                ui.label("AI");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.battle_room.bot_ai)
-                        .desired_width(150.0)
-                        .hint_text("e.g. NullAI|0.1"),
-                );
-                ui.label("Team");
-                ui.add(egui::DragValue::new(&mut self.battle_room.bot_team).range(0..=15));
-                ui.label("Ally");
-                ui.add(egui::DragValue::new(&mut self.battle_room.bot_ally).range(0..=15));
-                if ui
-                    .add(egui::Button::new("Color").fill(color_from_spring(
-                        BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx % BATTLE_COLOR_PALETTE.len()],
-                    )))
-                    .clicked()
-                {
-                    self.battle_room.bot_color_idx =
-                        (self.battle_room.bot_color_idx + 1) % BATTLE_COLOR_PALETTE.len();
-                }
-                if ui.button("Add Bot").clicked() {
-                    let name = self.battle_room.bot_name.trim().to_string();
-                    let ai = self.battle_room.bot_ai.trim().to_string();
-                    if !name.is_empty() && !ai.is_empty() {
-                        let status = BattleStatus {
-                            ready: true,
-                            ally: self.battle_room.bot_ally,
-                            handicap: 0,
-                            mode: true,
-                            sync: 1,
-                            id: self.battle_room.bot_team,
-                            side: 0,
-                        };
-                        cmds.push(ClientCommand::AddBot {
-                            name,
-                            status,
-                            team_color: BATTLE_COLOR_PALETTE[self.battle_room.bot_color_idx % BATTLE_COLOR_PALETTE.len()],
-                            ai,
-                        });
-                    }
-                }
-            });
         });
 
         if my_status != orig_my_status || my_color != my_color_initial {
@@ -772,88 +889,7 @@ impl LobbyApp {
             }
         });
 
-        // ----- Start rectangles -----
-        ui.collapsing(format!("Start rectangles ({})", cb.start_rects.len()), |ui| {
-            if cb.start_rects.is_empty() {
-                ui.label(RichText::new("No start rectangles set.").italics());
-            } else {
-                for (ally, r) in &cb.start_rects {
-                    ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "Ally {ally}: left {} top {} right {} bottom {} (normalized {:.2},{:.2})-({:.2},{:.2})",
-                            r.left, r.top, r.right, r.bottom,
-                            r.left as f32 / 200.0, r.top as f32 / 200.0,
-                            r.right as f32 / 200.0, r.bottom as f32 / 200.0
-                        ));
-                        if cb.am_host && ui.small_button("Remove").clicked() {
-                            cmds.push(ClientCommand::RemoveStartRect { ally: *ally });
-                        }
-                    });
-                }
-            }
-            if cb.am_host {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Ally");
-                    ui.add(egui::DragValue::new(&mut self.battle_room.rect_ally).range(0..=15));
-                    for (label, val) in [
-                        ("Left", &mut self.battle_room.rect_left),
-                        ("Top", &mut self.battle_room.rect_top),
-                        ("Right", &mut self.battle_room.rect_right),
-                        ("Bottom", &mut self.battle_room.rect_bottom),
-                    ] {
-                        ui.label(label);
-                        ui.add(egui::DragValue::new(val).range(0..=200));
-                    }
-                    if ui.button("Add/Update rectangle").clicked() {
-                        cmds.push(ClientCommand::AddStartRect {
-                            ally: self.battle_room.rect_ally,
-                            left: self.battle_room.rect_left,
-                            top: self.battle_room.rect_top,
-                            right: self.battle_room.rect_right,
-                            bottom: self.battle_room.rect_bottom,
-                        });
-                    }
-                });
-                ui.label(
-                    RichText::new("Coordinates are 0..200 (percent * 2), as used by the lobby protocol.")
-                        .size(11.0)
-                        .weak(),
-                );
-            }
-        });
-
-        // ----- Battle chat -----
-        ui.separator();
-        ui.label(RichText::new("Battle chat").strong());
-        let my_for_chat = my_name.clone();
-        let use_irc = self.chat.show_irc_colors;
-        let chat_messages: Vec<_> = cb.chat.iter().cloned().collect();
-        let members_colors: std::collections::HashMap<String, i32> = cb
-            .members
-            .iter()
-            .map(|(name, m)| (name.clone(), m.team_color))
-            .collect();
-        scroll_chat(ui, "battle_room_chat_scroll", &chat_messages, &my_for_chat, use_irc, &members_colors, 150.0);
-        ui.horizontal(|ui| {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.battle_room.chat_input)
-                    .desired_width((ui.available_width() - 70.0).max(120.0))
-                    .hint_text("Battle chat (/me action...)"),
-            );
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if enter || ui.button("Send").clicked() {
-                let text = std::mem::take(&mut self.battle_room.chat_input);
-                let trimmed = text.trim().to_string();
-                if !trimmed.is_empty() {
-                    let chat_cmds = self.state.commands_for_input(
-                        self.protocol.as_ref(),
-                        &ChatTarget::Battle,
-                        &trimmed,
-                    );
-                    cmds.extend(chat_cmds);
-                }
-            }
-        });
+            }); // end battle room main scroll
 
         if let Some((status, color)) = my_update {
             if let Some(cb_state) = self.state.current_battle.as_mut() {

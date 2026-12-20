@@ -146,40 +146,65 @@ impl LobbyApp {
                     .color(Color32::from_rgb(140, 150, 170)),
             );
         } else {
-            const ROW_H: f32 = 56.0;
-            const C_PREVIEW: f32 = 56.0;
-            const C_ID: f32 = 42.0;
-            const C_TITLE: f32 = 250.0;
-            const C_GAME: f32 = 180.0;
-            const C_MAP: f32 = 170.0;
-            const C_PLAYERS: f32 = 100.0;
-            const C_ENGINE: f32 = 125.0;
-            const C_ACTION: f32 = 118.0;
+            const ROW_H: f32 = 46.0;
+            const C_PREVIEW: f32 = 52.0;
+            const C_ID: f32 = 38.0;
+            const C_TITLE: f32 = 230.0;
+            const C_GAME: f32 = 160.0;
+            const C_MAP: f32 = 145.0;
+            const C_PLAYERS: f32 = 80.0;
+            const C_ENGINE: f32 = 110.0;
+            const C_ACTION: f32 = 96.0;
 
-            let header = |ui: &mut egui::Ui, width: f32, text: &str| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 22.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label(RichText::new(text).strong().size(12.0));
-                    },
+            fn table_cell(
+                ui: &mut egui::Ui,
+                width: f32,
+                height: f32,
+                layout: egui::Layout,
+                add: impl FnOnce(&mut egui::Ui),
+            ) {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new().max_rect(rect).layout(layout),
                 );
-            };
+                add(&mut child);
+            }
+
+            let header_layout = egui::Layout::left_to_right(egui::Align::Center);
+            let cell_layout = egui::Layout::left_to_right(egui::Align::Center);
+            let top_layout = egui::Layout::top_down(egui::Align::Min);
 
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .id_salt("battles_scroll")
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        header(ui, C_PREVIEW, "Map");
-                        header(ui, C_ID, "ID");
-                        header(ui, C_TITLE, "Title / Host");
-                        header(ui, C_GAME, "Game");
-                        header(ui, C_MAP, "Map name");
-                        header(ui, C_PLAYERS, "Players");
-                        header(ui, C_ENGINE, "Engine");
-                        header(ui, C_ACTION, "Action");
-                    });
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(4, 2))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.horizontal(|ui| {
+                                for (width, label) in [
+                                    (C_PREVIEW, "Map"),
+                                    (C_ID, "ID"),
+                                    (C_TITLE, "Title / Host"),
+                                    (C_GAME, "Game"),
+                                    (C_MAP, "Map"),
+                                    (C_PLAYERS, "Players"),
+                                    (C_ENGINE, "Engine"),
+                                    (C_ACTION, "Action"),
+                                ] {
+                                    table_cell(ui, width, 24.0, header_layout, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(label).strong().size(12.0),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                }
+                            });
+                        });
                     ui.separator();
                     let mut row_index = 0usize;
                     for b in &battles {
@@ -192,6 +217,7 @@ impl LobbyApp {
                             continue;
                         }
                         let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
+                        let preview_failed = self.map_preview_failed_for(&b.map);
                         let selected = self.battle_list.selected_battle == Some(b.id);
                         let is_mine = self
                             .state
@@ -209,145 +235,144 @@ impl LobbyApp {
                         egui::Frame::NONE
                             .fill(bg)
                             .corner_radius(3.0)
-                            .inner_margin(egui::Margin::symmetric(4, 3))
+                            .inner_margin(egui::Margin::symmetric(4, 2))
                             .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.horizontal(|ui| {
                                     // Map preview thumbnail
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(48.0, 48.0),
-                                        egui::Sense::click(),
-                                    );
-                                    let painter = ui.painter_at(rect);
-                                    painter.rect_filled(
-                                        rect,
-                                        3.0,
-                                        Color32::from_rgb(12, 16, 24),
-                                    );
-                                    if let Some(tex) = &preview_tex {
-                                        painter.image(
-                                            tex.id(),
+                                    table_cell(ui, C_PREVIEW, ROW_H, cell_layout, |ui| {
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(40.0, 40.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let painter = ui.painter_at(rect);
+                                        painter.rect_filled(
                                             rect,
-                                            egui::Rect::from_min_max(
-                                                egui::pos2(0.0, 0.0),
-                                                egui::pos2(1.0, 1.0),
-                                            ),
-                                            Color32::WHITE,
+                                            3.0,
+                                            Color32::from_rgb(12, 16, 24),
                                         );
-                                    } else {
-                                        painter.text(
-                                            rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "…",
-                                            egui::FontId::proportional(14.0),
-                                            Color32::from_rgb(110, 125, 150),
-                                        );
-                                    }
-                                    if resp.clicked() {
-                                        select_action = Some(b.id);
-                                    }
-                                    ui.add_space(C_PREVIEW - 48.0 + 2.0);
-
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_ID, ROW_H - 8.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(RichText::new(format!("#{}", b.id)).strong());
-                                        },
-                                    );
-
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_TITLE, ROW_H - 8.0),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(truncate(&b.title, 32)).strong(),
+                                        if let Some(tex) = &preview_tex {
+                                            painter.image(
+                                                tex.id(),
+                                                rect,
+                                                egui::Rect::from_min_max(
+                                                    egui::pos2(0.0, 0.0),
+                                                    egui::pos2(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
                                             );
-                                            let mut badges = format!("host: {}", b.host);
-                                            if b.passworded {
-                                                badges.push_str("  •  password");
-                                            }
-                                            if b.locked {
-                                                badges.push_str("  •  locked");
-                                            }
-                                            ui.label(
+                                        } else {
+                                            painter.text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                if preview_failed {
+                                                    "no map"
+                                                } else if self.usync.loaded {
+                                                    "loading"
+                                                } else {
+                                                    "no sync"
+                                                },
+                                                egui::FontId::proportional(8.0),
+                                                Color32::from_rgb(110, 125, 150),
+                                            );
+                                        }
+                                        if resp.clicked() {
+                                            select_action = Some(b.id);
+                                        }
+                                    });
+
+                                    table_cell(ui, C_ID, ROW_H, cell_layout, |ui| {
+                                        ui.label(
+                                            RichText::new(format!("#{}", b.id)).strong(),
+                                        );
+                                    });
+
+                                    table_cell(ui, C_TITLE, ROW_H, top_layout, |ui| {
+                                        ui.add_space(3.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(truncate(&b.title, 32))
+                                                    .strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                        let mut badges = format!("host: {}", b.host);
+                                        if b.passworded {
+                                            badges.push_str(" | password");
+                                        }
+                                        if b.locked {
+                                            badges.push_str(" | locked");
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
                                                 RichText::new(truncate(&badges, 40))
-                                                    .size(11.0)
+                                                    .size(10.5)
                                                     .color(Color32::from_rgb(145, 158, 182)),
-                                            );
-                                        },
-                                    );
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
 
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_GAME, ROW_H - 8.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(truncate(&b.mod_name, 24));
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_MAP, ROW_H - 8.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(truncate(&b.map, 22));
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_PLAYERS, ROW_H - 8.0),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.label(format!(
-                                                "{}/{}",
-                                                b.users.len(),
-                                                b.max_players
-                                            ));
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} spectators",
-                                                    b.spectators
-                                                ))
-                                                .size(10.0)
-                                                .color(Color32::from_rgb(145, 158, 182)),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_ENGINE, ROW_H - 8.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
+                                    table_cell(ui, C_GAME, ROW_H, cell_layout, |ui| {
+                                        ui.add(
+                                            egui::Label::new(truncate(&b.mod_name, 24))
+                                                .truncate(),
+                                        );
+                                    });
+                                    table_cell(ui, C_MAP, ROW_H, cell_layout, |ui| {
+                                        ui.add(
+                                            egui::Label::new(truncate(&b.map, 22)).truncate(),
+                                        );
+                                    });
+                                    table_cell(ui, C_PLAYERS, ROW_H, top_layout, |ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(format!(
+                                            "{}/{}",
+                                            b.users.len(),
+                                            b.max_players
+                                        ));
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "spec {}",
+                                                b.spectators
+                                            ))
+                                            .size(10.0)
+                                            .color(Color32::from_rgb(145, 158, 182)),
+                                        );
+                                    });
+                                    table_cell(ui, C_ENGINE, ROW_H, cell_layout, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
                                                 RichText::new(truncate(
                                                     &format!("{} {}", b.engine, b.version),
                                                     18,
                                                 ))
                                                 .size(11.0),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    table_cell(ui, C_ACTION, ROW_H, cell_layout, |ui| {
+                                        if is_mine {
+                                            ui.label(
+                                                RichText::new("Joined").color(
+                                                    Color32::from_rgb(90, 190, 120),
+                                                ),
                                             );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(C_ACTION, ROW_H - 8.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            if is_mine {
-                                                ui.label(
-                                                    RichText::new("Joined").color(
-                                                        Color32::from_rgb(90, 190, 120),
-                                                    ),
-                                                );
-                                            } else if ui
-                                                .add_enabled(
-                                                    !in_battle,
-                                                    egui::Button::new("Join"),
-                                                )
-                                                .clicked()
-                                            {
-                                                select_action = Some(b.id);
-                                                join_action = Some(b.id);
-                                            }
-                                            if ui.small_button("Info").clicked() {
-                                                select_action = Some(b.id);
-                                            }
-                                        },
-                                    );
+                                        } else if ui
+                                            .add_enabled(
+                                                !in_battle,
+                                                egui::Button::new("Join"),
+                                            )
+                                            .clicked()
+                                        {
+                                            select_action = Some(b.id);
+                                            join_action = Some(b.id);
+                                        }
+                                        if ui.small_button("Info").clicked() {
+                                            select_action = Some(b.id);
+                                        }
+                                    });
                                 });
                             });
                         ui.add_space(3.0);

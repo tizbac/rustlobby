@@ -18,6 +18,7 @@ self-contained, swappable protocol crate.
   - Channel chat (`SAY`/`SAYEX`), battle chat, private messages (`SAYPRIVATE`/`SAYPRIVATEEX`)
   - `/me`, `/join`, `/leave`, `/msg`, `/topic`, `/away`, `/back`, `/ignore`, `/unignore`, `/friend`, `/unfriend`, `/ring`, `/whois`, `/changepassword`, `/ping`, `/quit`, `/raw`
   - **IRC coloring/formatting**: mIRC color codes (`\x03fg[,bg]`, 16-color palette, 99 reset), bold (`\x02`), italic (`\x1d`), underline (`\x1f`), strikethrough (`\x1e`), reverse (`\x16`), reset (`\x0f`), with input toolbar buttons
+  - Monospace font for all chat messages, inputs and battle chat
   - Timestamps, per-user deterministic name colors (team colors in battle), unread markers, auto-open PM tabs, user context menu (PM/info/ignore/friend)
   - Autoscroll in all chats (channels/PMs/server messages/battle chat) via egui `stick_to_bottom(true)`: follows new messages while at the bottom and stays put if you scroll up
   - Literal `\n`/`\r\n` escapes in channel topics are decoded and displayed as real newlines

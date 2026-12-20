@@ -348,6 +348,13 @@ pub struct MapPreviewTex {
     pub texture: egui::TextureHandle,
 }
 
+pub fn map_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct HeightmapRaw {
     pub width: u32,
@@ -572,21 +579,37 @@ impl LobbyApp {
         }
     }
 
+    pub fn resolve_map_name(&self, name: &str) -> Option<String> {
+        let key = map_key(name);
+        if key.is_empty() {
+            return None;
+        }
+        self.usync
+            .maps
+            .iter()
+            .find(|m| map_key(&m.name) == key)
+            .map(|m| m.name.clone())
+    }
+
     pub fn request_map_preview(&mut self, name: &str) {
         let name = name.trim();
         if name.is_empty() || !self.usync.loaded {
             return;
         }
-        let key = name.to_lowercase();
+        let key = map_key(name);
         if self.map_previews.contains_key(&key)
             || self.map_preview_requested.contains(&key)
             || self.map_preview_failed.contains(&key)
         {
             return;
         }
+        let Some(canonical) = self.resolve_map_name(name) else {
+            self.map_preview_failed.insert(key);
+            return;
+        };
         self.map_preview_requested.insert(key.clone());
         self.map_preview_pending.push_back(key);
-        self.unitsync.map_preview(name.to_string(), Some(2));
+        self.unitsync.map_preview(canonical, Some(2));
     }
 
     pub fn request_map_layer(&mut self, name: &str, kind: &str) {
@@ -594,26 +617,34 @@ impl LobbyApp {
         if name.is_empty() || !self.usync.loaded {
             return;
         }
-        let key = (name.to_lowercase(), kind.to_string());
+        let key = (map_key(name), kind.to_string());
         if self.map_layers.contains_key(&key)
             || self.map_layers_requested.contains(&key)
             || self.map_layers_failed.contains(&key)
         {
             return;
         }
+        let Some(canonical) = self.resolve_map_name(name) else {
+            self.map_layers_failed.insert(key);
+            return;
+        };
         self.map_layers_requested.insert(key.clone());
         self.map_layers_pending.push_back(key);
-        self.unitsync.map_layer(name.to_string(), kind.to_string());
+        self.unitsync.map_layer(canonical, kind.to_string());
     }
 
     pub fn map_layer_texture(&self, name: &str, kind: &str) -> Option<&egui::TextureHandle> {
         self.map_layers
-            .get(&(name.to_lowercase(), kind.to_string()))
+            .get(&(map_key(name), kind.to_string()))
             .map(|l| &l.texture)
     }
 
     pub fn map_height_raw(&self, name: &str) -> Option<&HeightmapRaw> {
-        self.map_height_raw.get(&name.to_lowercase())
+        self.map_height_raw.get(&map_key(name))
+    }
+
+    pub fn map_preview_failed_for(&self, name: &str) -> bool {
+        self.map_preview_failed.contains(&map_key(name))
     }
 
     pub fn clear_map_caches(&mut self) {
@@ -629,7 +660,7 @@ impl LobbyApp {
     }
 
     pub fn map_preview(&self, name: &str) -> Option<&MapPreviewTex> {
-        self.map_previews.get(&name.to_lowercase())
+        self.map_previews.get(&map_key(name))
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -811,7 +842,7 @@ impl LobbyApp {
                 self.usync.selected_map = Some(info);
             }
             UnitsyncEvent::MapPreview(preview) => {
-                let key = preview.name.to_lowercase();
+                let key = map_key(&preview.name);
                 self.map_preview_requested.remove(&key);
                 self.map_preview_pending.retain(|k| k != &key);
                 match decode_map_preview(&preview) {
@@ -831,14 +862,14 @@ impl LobbyApp {
                 }
             }
             UnitsyncEvent::MapLayer(layer) => {
-                let map_key = layer.name.to_lowercase();
-                let key = (map_key.clone(), layer.kind.clone());
+                let mkey = map_key(&layer.name);
+                let key = (mkey.clone(), layer.kind.clone());
                 self.map_layers_requested.remove(&key);
                 self.map_layers_pending.retain(|k| k != &key);
                 match decode_rgb565(&layer.rgb565_b64, layer.width, layer.height) {
                     Ok(image) => {
                         let texture = ctx.load_texture(
-                            format!("map_layer_{map_key}_{}", layer.kind),
+                            format!("map_layer_{mkey}_{}", layer.kind),
                             image,
                             egui::TextureOptions::LINEAR,
                         );
@@ -854,7 +885,7 @@ impl LobbyApp {
                                         .collect();
                                     if values.len() == (layer.width * layer.height) as usize {
                                         self.map_height_raw.insert(
-                                            map_key.clone(),
+                                            mkey.clone(),
                                             HeightmapRaw {
                                                 width: layer.width,
                                                 height: layer.height,
@@ -1172,8 +1203,7 @@ impl LobbyApp {
                         }
                     }
                 };
-                ui.label(egui::RichText::new("●").color(dot_color));
-                ui.label(status_text);
+                ui.label(egui::RichText::new(status_text).color(dot_color).strong());
                 if self.state.logged_in {
                     ui.separator();
                     ui.label(format!("{}@{}", self.state.username, self.login_host));

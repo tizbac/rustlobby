@@ -525,9 +525,21 @@ impl LobbyApp {
         for job in self.downloads.jobs.iter_mut().rev() {
             ui.horizontal_wrapped(|ui| {
                 match job.state {
-                    JobState::Running => ui.label("⏳"),
-                    JobState::Done => ui.label(RichText::new("✓").color(Color32::from_rgb(100, 200, 120))),
-                    JobState::Failed => ui.label(RichText::new("✗").color(Color32::from_rgb(240, 100, 100))),
+                    JobState::Running => ui.label(
+                        RichText::new("[..]")
+                            .monospace()
+                            .color(Color32::from_rgb(220, 180, 80)),
+                    ),
+                    JobState::Done => ui.label(
+                        RichText::new("[OK]")
+                            .monospace()
+                            .color(Color32::from_rgb(100, 200, 120)),
+                    ),
+                    JobState::Failed => ui.label(
+                        RichText::new("[ERR]")
+                            .monospace()
+                            .color(Color32::from_rgb(240, 100, 100)),
+                    ),
                 };
                 ui.label(RichText::new(&job.label).strong());
                 if job.state == JobState::Running {

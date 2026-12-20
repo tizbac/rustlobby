@@ -515,6 +515,7 @@ impl LobbyApp {
             let send_w = 64.0;
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.chat.input)
+                    .font(egui::TextStyle::Monospace)
                     .desired_width((ui.available_width() - send_w - 8.0).max(80.0))
                     .hint_text("Message... (/help for commands)"),
             );
@@ -584,10 +585,13 @@ impl LobbyApp {
                     ui.horizontal(|ui| {
                         let mut prefix = String::new();
                         if friends.contains(&user) {
-                            prefix.push('★');
+                            prefix.push('*');
                         }
                         if ignores.contains_key(&user) {
-                            prefix.push('⊘');
+                            prefix.push('!');
+                        }
+                        if !prefix.is_empty() {
+                            prefix.push(' ');
                         }
                         let is_me = user == my;
                         let color = user_name_color(&user, is_me, None);

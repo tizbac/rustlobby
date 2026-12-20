@@ -810,8 +810,8 @@ impl LobbyApp {
         self.usync.loading = true;
         self.usync.loaded = false;
         self.usync.status = format!("Loading {path} ...");
-        self.usync.maps.clear();
-        self.usync.games.clear();
+        // Keep the previous map/game list visible until the new engine's
+        // UnitSync finishes loading; the Loaded event replaces it atomically.
         self.usync.selected_map = None;
         self.usync.selected_game = None;
         self.state.log_console(format!("unitsync worker: load {path}"));
@@ -1436,14 +1436,16 @@ impl LobbyApp {
             }
             let engine_key = format!("{battle_id}:{}", info.version);
             if self.battle_sync_engine_for.as_deref() != Some(engine_key.as_str()) {
-                self.battle_sync_engine_for = Some(engine_key);
-                if let Some(engine) = self
+                if self.usync.loaded && self.usync.version == info.version {
+                    self.battle_sync_engine_for = Some(engine_key);
+                } else if let Some(engine) = self
                     .usync
                     .engines
                     .iter()
                     .find(|e| e.version == info.version)
                     .cloned()
                 {
+                    self.battle_sync_engine_for = Some(engine_key);
                     if let Some(path) = engine.unitsync_path.clone() {
                         if path != self.usync.path || !self.usync.loaded {
                             self.usync.active_engine_dir = Some(engine.directory.clone());

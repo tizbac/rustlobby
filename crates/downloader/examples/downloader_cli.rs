@@ -50,6 +50,19 @@ fn main() {
                 Ok(())
             })
         }
+        "extract" => (|| -> Result<(), String> {
+            let archive = args
+                .get(1)
+                .map(PathBuf::from)
+                .ok_or_else(|| "missing archive".to_string())?;
+            let dest = args
+                .get(2)
+                .map(PathBuf::from)
+                .ok_or_else(|| "missing dest".to_string())?;
+            extract_archive(&archive, &dest)?;
+            println!("extracted to {}", dest.display());
+            Ok(())
+        })(),
         "bar-engines" => {
             let query = args.get(1).map(|s| s.as_str()).unwrap_or("");
             search_bar_engines(query).map(|results| {

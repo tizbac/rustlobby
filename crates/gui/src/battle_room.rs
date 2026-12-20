@@ -141,7 +141,11 @@ impl LobbyApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Resources:").strong());
             if !self.usync.loaded {
-                ui.label("Game data not loaded");
+                if self.usync.loading {
+                    ui.label("Game data loading...");
+                } else {
+                    ui.label("Game data not loaded");
+                }
             } else {
                 ui.label(
                     RichText::new(if map_installed { "map OK" } else { "map missing" })

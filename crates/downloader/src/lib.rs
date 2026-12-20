@@ -1138,6 +1138,16 @@ fn cleanup_files(files: &[PathBuf]) {
 /// binary and falls back to `unzip` for zip archives.
 pub fn extract_archive(archive: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    let is_7z = archive
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    if is_7z {
+        // Pure Rust 7z extraction so no external 7z binary is required.
+        sevenz_rust2::decompress_file(archive, dest)
+            .map_err(|e| format!("7z extraction failed for {}: {e}", archive.display()))?;
+        make_engine_executables(dest);
+        return Ok(());
+    }
     let candidates: Vec<(&str, Vec<String>)> = {
         let name = archive.to_string_lossy().to_string();
         let out = dest.to_string_lossy().to_string();

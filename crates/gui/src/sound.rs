@@ -78,6 +78,12 @@ fn spawn_player(program: &str, args: &[String]) -> bool {
 
 /// Play the notification bell asynchronously. Silently does nothing if no
 /// supported audio player is available.
+#[cfg(target_arch = "wasm32")]
+pub fn play_bell() {
+    lobby_web_bridge::send(serde_json::json!({"kind": "play_bell"}));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn play_bell() {
     std::thread::spawn(|| {
         let Some(path) = write_bell_file() else {

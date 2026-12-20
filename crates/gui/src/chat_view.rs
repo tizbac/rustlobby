@@ -199,7 +199,14 @@ impl LobbyApp {
         };
         match self.client.connect(host, port, vec![cmd]) {
             Ok(()) => {
-                self.last_ping_at = std::time::Instant::now();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.last_ping_at = std::time::Instant::now();
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.last_ping_at = web_time::Instant::now();
+                }
             }
             Err(e) => {
                 self.state.connection = ConnectionState::Disconnected;

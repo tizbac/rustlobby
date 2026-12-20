@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use chrono::{DateTime, Local};
 use lobby_protocol::{
@@ -370,7 +374,7 @@ pub struct LobbyState {
     pub default_channels: Vec<String>,
 
     pub rtt_ms: Option<u64>,
-    pub last_ping_sent: Option<std::time::Instant>,
+    pub last_ping_sent: Option<Instant>,
     pub last_ping_payload: Option<String>,
     pub pong_count: u64,
     pub ping_counter: u64,

@@ -18,3 +18,4 @@ rustls.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 lobby-web-bridge = { path = "../web-bridge" }
+web-time = "1.1"

@@ -210,57 +210,17 @@ impl LobbyApp {
         }
         ui.separator();
 
-        // Always-visible battle chat at the bottom of the battle room.
-        let my_for_chat = my_name.clone();
-        let use_irc = self.chat.show_irc_colors;
-        let chat_messages: Vec<_> = cb.chat.iter().cloned().collect();
-        let members_colors: std::collections::HashMap<String, i32> = cb
-            .members
-            .iter()
-            .map(|(name, m)| (name.clone(), m.team_color))
-            .collect();
-        egui::Panel::bottom("battle_room_chat_panel")
-            .exact_size(190.0)
+        // Right column: map preview, start boxes, host controls and game settings.
+        egui::Panel::right("battle_room_right_panel")
+            .resizable(true)
+            .default_size(490.0)
+            .min_size(330.0)
+            .max_size(720.0)
             .show(ui, |ui| {
-                ui.label(RichText::new("Battle chat").strong());
-                let input_h = 30.0;
-                let scroll_h = (ui.available_height() - input_h - 4.0).max(36.0);
-                scroll_chat(
-                    ui,
-                    "battle_room_chat_scroll",
-                    &chat_messages,
-                    &my_for_chat,
-                    use_irc,
-                    &members_colors,
-                    scroll_h,
-                );
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.battle_room.chat_input)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width((ui.available_width() - 70.0).max(120.0))
-                            .hint_text("Battle chat (/me action...)"),
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if enter || ui.button("Send").clicked() {
-                        let text = std::mem::take(&mut self.battle_room.chat_input);
-                        let trimmed = text.trim().to_string();
-                        if !trimmed.is_empty() {
-                            let chat_cmds = self.state.commands_for_input(
-                                self.protocol.as_ref(),
-                                &ChatTarget::Battle,
-                                &trimmed,
-                            );
-                            cmds.extend(chat_cmds);
-                        }
-                    }
-                });
-            });
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt("battle_room_main_scroll")
-            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .id_salt("battle_room_right_scroll")
+                    .show(ui, |ui| {
         // ----- Map preview with 4 tabs: Map, Height, Metal, 3D -----
         self.request_map_preview(&info.map);
         match self.battle_room.preview_tab {
@@ -286,7 +246,7 @@ impl LobbyApp {
         let mut remove_rect_ally: Option<u8> = None;
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(310.0, 245.0),
+                egui::vec2(215.0, 235.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.horizontal(|ui| {
@@ -312,7 +272,7 @@ impl LobbyApp {
                         MapPreviewTab::Map => {
                             let resp = if battle_map_missing {
                                 if crate::util::draw_missing_map_prompt(
-                                    ui, &info.map, 160.0,
+                                    ui, &info.map, 185.0,
                                 ) {
                                     battle_map_dl = true;
                                 }
@@ -322,7 +282,7 @@ impl LobbyApp {
                                     ui,
                                     minimap_tex.as_ref(),
                                     &info.map,
-                                    160.0,
+                                    185.0,
                                     Some(&cb.start_rects),
                                 ))
                             };
@@ -408,7 +368,7 @@ impl LobbyApp {
                         }
                         MapPreviewTab::Height => {
                             if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(ui, &info.map, 160.0) {
+                                if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
                                     battle_map_dl = true;
                                 }
                             } else {
@@ -416,7 +376,7 @@ impl LobbyApp {
                                     ui,
                                     height_tex.as_ref(),
                                     &info.map,
-                                    160.0,
+                                    185.0,
                                     None,
                                 );
                             }
@@ -428,7 +388,7 @@ impl LobbyApp {
                         }
                         MapPreviewTab::Metal => {
                             if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(ui, &info.map, 160.0) {
+                                if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
                                     battle_map_dl = true;
                                 }
                             } else {
@@ -436,7 +396,7 @@ impl LobbyApp {
                                     ui,
                                     metal_tex.as_ref(),
                                     &info.map,
-                                    160.0,
+                                    185.0,
                                     None,
                                 );
                             }
@@ -448,7 +408,7 @@ impl LobbyApp {
                         }
                         MapPreviewTab::Preview3D => {
                             if battle_map_missing {
-                                if crate::util::draw_missing_map_prompt(ui, &info.map, 160.0) {
+                                if crate::util::draw_missing_map_prompt(ui, &info.map, 185.0) {
                                     battle_map_dl = true;
                                 }
                             } else {
@@ -457,7 +417,7 @@ impl LobbyApp {
                                     minimap_tex.as_ref(),
                                     height_raw.as_ref(),
                                     &info.map,
-                                    160.0,
+                                    185.0,
                                     &mut self.battle_room.terrain_yaw,
                                     &mut self.battle_room.terrain_pitch,
                                     &mut self.battle_room.terrain_zoom,
@@ -644,6 +604,102 @@ impl LobbyApp {
             self.unitsync.map_info(name);
         }
 
+        ui.separator();
+
+        // ----- Script tags -----
+        ui.collapsing(format!("Script tags / settings ({})", cb.script_tags.len()), |ui| {
+            if cb.script_tags.is_empty() {
+                ui.label(RichText::new("No script tags set.").italics());
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .id_salt("script_tags_scroll")
+                    .show(ui, |ui| {
+                        for (k, v) in &cb.script_tags {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(k).monospace());
+                                ui.label("=");
+                                ui.label(v);
+                                if cb.am_host && ui.small_button("Remove").clicked() {
+                                    cmds.push(ClientCommand::RemoveScriptTags { tags: vec![k.clone()] });
+                                }
+                            });
+                        }
+                    });
+            }
+            if cb.am_host {
+                ui.horizontal(|ui| {
+                    ui.label("Key");
+                    ui.add(egui::TextEdit::singleline(&mut self.battle_room.script_key).desired_width(200.0).hint_text("game/modoptions/foo"));
+                    ui.label("Value");
+                    ui.add(egui::TextEdit::singleline(&mut self.battle_room.script_value).desired_width(140.0));
+                    if ui.button("Set tag").clicked() {
+                        let k = self.battle_room.script_key.trim().to_string();
+                        let v = self.battle_room.script_value.trim().to_string();
+                        if !k.is_empty() {
+                            cmds.push(ClientCommand::SetScriptTags { tags: vec![(k, v)] });
+                            self.battle_room.script_key.clear();
+                            self.battle_room.script_value.clear();
+                        }
+                    }
+                });
+            }
+        });
+                    });
+            });
+
+        // Always-visible battle chat at the bottom of the battle room.
+        let my_for_chat = my_name.clone();
+        let use_irc = self.chat.show_irc_colors;
+        let chat_messages: Vec<_> = cb.chat.iter().cloned().collect();
+        let members_colors: std::collections::HashMap<String, i32> = cb
+            .members
+            .iter()
+            .map(|(name, m)| (name.clone(), m.team_color))
+            .collect();
+        egui::Panel::bottom("battle_room_chat_panel")
+            .exact_size(190.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Battle chat").strong());
+                let input_h = 30.0;
+                let scroll_h = (ui.available_height() - input_h - 4.0).max(36.0);
+                scroll_chat(
+                    ui,
+                    "battle_room_chat_scroll",
+                    &chat_messages,
+                    &my_for_chat,
+                    use_irc,
+                    &members_colors,
+                    scroll_h,
+                );
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.battle_room.chat_input)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width((ui.available_width() - 70.0).max(120.0))
+                            .hint_text("Battle chat (/me action...)"),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter || ui.button("Send").clicked() {
+                        let text = std::mem::take(&mut self.battle_room.chat_input);
+                        let trimmed = text.trim().to_string();
+                        if !trimmed.is_empty() {
+                            let chat_cmds = self.state.commands_for_input(
+                                self.protocol.as_ref(),
+                                &ChatTarget::Battle,
+                                &trimmed,
+                            );
+                            cmds.extend(chat_cmds);
+                        }
+                    }
+                });
+            });
+
+        // Left column: player list above battle chat.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("battle_room_left_scroll")
+            .show(ui, |ui| {
         // ----- Players & teams -----
         let mut members: Vec<BattleMember> = cb.members.values().cloned().collect();
         members.sort_by(|a, b| {
@@ -881,48 +937,7 @@ impl LobbyApp {
             cmds.push(ClientCommand::MyBattleStatus { status: my_status, team_color: my_color });
             my_update = Some((my_status, my_color));
         }
-
-        // ----- Script tags -----
-        ui.collapsing(format!("Script tags / settings ({})", cb.script_tags.len()), |ui| {
-            if cb.script_tags.is_empty() {
-                ui.label(RichText::new("No script tags set.").italics());
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(120.0)
-                    .id_salt("script_tags_scroll")
-                    .show(ui, |ui| {
-                        for (k, v) in &cb.script_tags {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(k).monospace());
-                                ui.label("=");
-                                ui.label(v);
-                                if cb.am_host && ui.small_button("Remove").clicked() {
-                                    cmds.push(ClientCommand::RemoveScriptTags { tags: vec![k.clone()] });
-                                }
-                            });
-                        }
-                    });
-            }
-            if cb.am_host {
-                ui.horizontal(|ui| {
-                    ui.label("Key");
-                    ui.add(egui::TextEdit::singleline(&mut self.battle_room.script_key).desired_width(200.0).hint_text("game/modoptions/foo"));
-                    ui.label("Value");
-                    ui.add(egui::TextEdit::singleline(&mut self.battle_room.script_value).desired_width(140.0));
-                    if ui.button("Set tag").clicked() {
-                        let k = self.battle_room.script_key.trim().to_string();
-                        let v = self.battle_room.script_value.trim().to_string();
-                        if !k.is_empty() {
-                            cmds.push(ClientCommand::SetScriptTags { tags: vec![(k, v)] });
-                            self.battle_room.script_key.clear();
-                            self.battle_room.script_value.clear();
-                        }
-                    }
-                });
-            }
-        });
-
-            }); // end battle room main scroll
+            });
 
         if let Some((status, color)) = my_update {
             if let Some(cb_state) = self.state.current_battle.as_mut() {

@@ -46,6 +46,28 @@ pub struct GameEntry {
     pub description: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MapPreview {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub mip_level: i32,
+    /// Base64 of raw little-endian RGB565 pixels (width*height*2 bytes).
+    pub rgb565_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MapLayer {
+    pub name: String,
+    pub kind: String,
+    pub width: u32,
+    pub height: u32,
+    /// Base64 of raw little-endian RGB565 pixels.
+    pub rgb565_b64: String,
+    /// Optional raw 16-bit data (heightmap), base64 little-endian u16.
+    pub raw16_b64: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct MapInfo {
     pub name: String,
@@ -92,6 +114,8 @@ pub enum WorkerOp {
     ListMaps,
     ListGames,
     MapInfo { name: String },
+    MapPreview { name: String, mip_level: Option<i32> },
+    MapLayer { name: String, kind: String },
     GameInfo { name: String },
     ListSides { game: String },
 }
@@ -121,6 +145,8 @@ pub enum UnitsyncEvent {
     Maps(Vec<MapEntry>),
     Games(Vec<GameEntry>),
     MapInfo(MapInfo),
+    MapPreview(MapPreview),
+    MapLayer(MapLayer),
     GameInfo(GameInfo),
     Sides(Vec<String>),
     Pong,
@@ -226,6 +252,18 @@ impl UnitsyncClient {
     pub fn map_info(&self, name: impl Into<String>) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::MapInfo {
             name: name.into(),
+        }));
+    }
+    pub fn map_preview(&self, name: impl Into<String>, mip_level: Option<i32>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::MapPreview {
+            name: name.into(),
+            mip_level,
+        }));
+    }
+    pub fn map_layer(&self, name: impl Into<String>, kind: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::MapLayer {
+            name: name.into(),
+            kind: kind.into(),
         }));
     }
     pub fn game_info(&self, name: impl Into<String>) {
@@ -618,6 +656,28 @@ fn handle_response(
                 });
             }
         },
+        WorkerOp::MapPreview { .. } => match serde_json::from_value::<MapPreview>(resp.result) {
+            Ok(preview) => {
+                let _ = evt.send(UnitsyncEvent::MapPreview(preview));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "map_preview".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+        WorkerOp::MapLayer { .. } => match serde_json::from_value::<MapLayer>(resp.result) {
+            Ok(layer) => {
+                let _ = evt.send(UnitsyncEvent::MapLayer(layer));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "map_layer".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
         WorkerOp::GameInfo { .. } => match serde_json::from_value::<GameInfo>(resp.result) {
             Ok(info) => {
                 let _ = evt.send(UnitsyncEvent::GameInfo(info));
@@ -652,6 +712,8 @@ fn op_name(op: &WorkerOp) -> &'static str {
         WorkerOp::ListMaps => "list_maps",
         WorkerOp::ListGames => "list_games",
         WorkerOp::MapInfo { .. } => "map_info",
+        WorkerOp::MapPreview { .. } => "map_preview",
+        WorkerOp::MapLayer { .. } => "map_layer",
         WorkerOp::GameInfo { .. } => "game_info",
         WorkerOp::ListSides { .. } => "list_sides",
     }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use egui::{Color32, RichText};
 use lobby_core::{parse_irc, strip_irc, ChatKind, ChatLine, IRC_PALETTE};
+use lobby_protocol::StartRect;
 
 pub fn default_spring_root() -> PathBuf {
     if cfg!(windows) {
@@ -228,4 +229,266 @@ pub fn draw_chat_line(
 pub fn is_archive_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".7z") || lower.ends_with(".zip")
+}
+
+pub fn startbox_color(ally: u8) -> Color32 {
+    const COLORS: [[u8; 3]; 8] = [
+        [255, 90, 90],
+        [90, 160, 255],
+        [100, 220, 120],
+        [255, 210, 80],
+        [230, 110, 255],
+        [80, 220, 220],
+        [255, 150, 70],
+        [200, 200, 200],
+    ];
+    let c = COLORS[(ally as usize) % COLORS.len()];
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Draw a minimap preview (or placeholder) with optional start rectangle overlays.
+/// Returns the interaction response for the image rect.
+pub fn draw_map_preview(
+    ui: &mut egui::Ui,
+    preview: Option<&egui::TextureHandle>,
+    map_name: &str,
+    size: f32,
+    start_rects: Option<&std::collections::BTreeMap<u8, StartRect>>,
+) -> egui::Response {
+    let sense = if start_rects.is_some() {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(12, 16, 24));
+    if let Some(p) = preview {
+        painter.image(
+            p.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        let text = if map_name.trim().is_empty() {
+            "No map"
+        } else if map_name.contains(' ') && map_name.chars().count() > 24 {
+            "Loading preview..."
+        } else {
+            map_name
+        };
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(11.0),
+            Color32::from_rgb(140, 150, 170),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, Color32::from_rgb(55, 66, 88)),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(rects) = start_rects {
+        let now = ui.ctx().input(|i| i.time);
+        for (ally, r) in rects {
+            let x0 = rect.left() + rect.width() * (r.left as f32 / 200.0).clamp(0.0, 1.0);
+            let y0 = rect.top() + rect.height() * (r.top as f32 / 200.0).clamp(0.0, 1.0);
+            let x1 = rect.left() + rect.width() * (r.right as f32 / 200.0).clamp(0.0, 1.0);
+            let y1 = rect.top() + rect.height() * (r.bottom as f32 / 200.0).clamp(0.0, 1.0);
+            let rr = egui::Rect::from_min_max(egui::pos2(x0.min(x1), y0.min(y1)), egui::pos2(x0.max(x1), y0.max(y1)));
+            let color = startbox_color(*ally);
+            let pulse = 0.75 + 0.25 * (now * 2.0).sin() as f32;
+            painter.rect_filled(
+                rr,
+                1.0,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 35),
+            );
+            painter.rect_stroke(
+                rr,
+                1.0,
+                egui::Stroke::new(1.5, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (220.0 * pulse) as u8)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rr.min + egui::vec2(4.0, 3.0),
+                egui::Align2::LEFT_TOP,
+                format!("Ally {ally}"),
+                egui::FontId::proportional(10.0),
+                color,
+            );
+        }
+    }
+    response
+}
+
+/// Draw an interactive software-rendered 3D heightfield preview using the
+/// heightmap (vertices/lookup) and the minimap texture (UV + colors).
+/// Drag rotates, mouse wheel zooms.
+pub fn draw_terrain_3d(
+    ui: &mut egui::Ui,
+    minimap: Option<&egui::TextureHandle>,
+    height: Option<&crate::app::HeightmapRaw>,
+    map_name: &str,
+    size: f32,
+    yaw: &mut f32,
+    pitch: &mut f32,
+    zoom: &mut f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::drag());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(10, 14, 22));
+    if response.dragged() {
+        let delta = response.drag_delta();
+        *yaw += delta.x * 0.012;
+        *pitch = (*pitch - delta.y * 0.01).clamp(0.12, 1.45);
+    }
+    if response.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.01 {
+            *zoom = (*zoom * (1.0 + scroll * 0.0015)).clamp(0.45, 2.6);
+        }
+    }
+    let (Some(tex), Some(hm)) = (minimap, height) else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            if minimap.is_none() {
+                "Loading minimap..."
+            } else {
+                "Loading heightmap..."
+            },
+            egui::FontId::proportional(11.0),
+            Color32::from_rgb(140, 150, 170),
+        );
+        painter.text(
+            rect.left_bottom() + egui::vec2(6.0, -6.0),
+            egui::Align2::LEFT_BOTTOM,
+            &map_name,
+            egui::FontId::proportional(10.0),
+            Color32::from_rgb(120, 130, 150),
+        );
+        return response;
+    };
+    if hm.width < 2 || hm.height < 2 || hm.values.len() < (hm.width * hm.height) as usize {
+        return response;
+    }
+
+    let hw = hm.width as usize;
+    let hh = hm.height as usize;
+    let sample = |u: f32, v: f32| -> f32 {
+        let x = ((u * (hw.saturating_sub(1)) as f32).round() as usize).min(hw - 1);
+        let y = ((v * (hh.saturating_sub(1)) as f32).round() as usize).min(hh - 1);
+        hm.values[y * hw + x] as f32
+    };
+    let (mut min_h, mut max_h) = (u16::MAX, 0u16);
+    // Subsample min/max for speed on large heightmaps.
+    let stride = (hm.values.len() / 4096).max(1);
+    for v in hm.values.iter().step_by(stride) {
+        min_h = min_h.min(*v);
+        max_h = max_h.max(*v);
+    }
+    let range = (max_h.saturating_sub(min_h)).max(1) as f32;
+
+    let n: usize = 56;
+    let (cy, sy) = ((*yaw).cos(), (*yaw).sin());
+    let (cp, sp) = ((*pitch).cos(), (*pitch).sin());
+    let scale = size * 0.40 * *zoom;
+    let center = rect.center() + egui::vec2(0.0, size * 0.04);
+    let height_scale = 0.62;
+    let ln = (-0.45f32 * -0.45 + 0.78 * 0.78 + 0.43 * 0.43).sqrt();
+    let light = (-0.45 / ln, 0.78 / ln, 0.43 / ln);
+
+    let mut grid: Vec<(egui::Pos2, f32, egui::Pos2)> = Vec::with_capacity((n + 1) * (n + 1));
+    let mut heights = Vec::with_capacity((n + 1) * (n + 1));
+    for j in 0..=n {
+        let v = j as f32 / n as f32;
+        for i in 0..=n {
+            let u = i as f32 / n as f32;
+            let hn = ((sample(u, v) - min_h as f32) / range).clamp(0.0, 1.0);
+            heights.push(hn);
+            let x = u * 2.0 - 1.0;
+            let z = v * 2.0 - 1.0;
+            let y = hn * height_scale;
+            let x1 = x * cy - z * sy;
+            let z1 = x * sy + z * cy;
+            let y2 = y * cp - z1 * sp;
+            let z2 = y * sp + z1 * cp;
+            let pos = center + egui::vec2(x1 * scale, -y2 * scale);
+            grid.push((pos, z2, egui::pos2(u, v)));
+        }
+    }
+
+    struct Cell {
+        depth: f32,
+        i: usize,
+        j: usize,
+    }
+    let mut cells: Vec<Cell> = Vec::with_capacity(n * n);
+    let width = n + 1;
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * width + i;
+            let b = j * width + i + 1;
+            let c = (j + 1) * width + i;
+            let d = (j + 1) * width + i + 1;
+            let depth = (grid[a].1 + grid[b].1 + grid[c].1 + grid[d].1) * 0.25;
+            cells.push(Cell { depth, i, j });
+        }
+    }
+    cells.sort_by(|a, b| a.depth.partial_cmp(&b.depth).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    mesh.reserve_vertices(n * n * 4);
+    mesh.reserve_triangles(n * n * 2);
+    for cell in cells {
+        let i = cell.i;
+        let j = cell.j;
+        let idx = |i: usize, j: usize| j * width + i;
+        let a = idx(i, j);
+        let b = idx(i + 1, j);
+        let c = idx(i, j + 1);
+        let d = idx(i + 1, j + 1);
+        // Slope-based normal for simple directional lighting.
+        let h00 = heights[a];
+        let h10 = heights[b];
+        let h01 = heights[c];
+        let h11 = heights[d];
+        let dhu = ((h10 + h11) - (h00 + h01)) * 0.5 * 4.0;
+        let dhv = ((h01 + h11) - (h00 + h10)) * 0.5 * 4.0;
+        let nl = ((-dhu) * (-dhu) + 1.0 + (-dhv) * (-dhv)).sqrt();
+        let normal = (-dhu / nl, 1.0 / nl, -dhv / nl);
+        let dot = normal.0 * light.0 + normal.1 * light.1 + normal.2 * light.2;
+        let shade = (0.42f32 + 0.58 * dot.max(0.0)).clamp(0.25, 1.0);
+        let shade_u8 = (255.0f32 * shade).min(255.0) as u8;
+        let col = Color32::from_rgb(shade_u8, shade_u8, shade_u8);
+        let base = mesh.vertices.len() as u32;
+        for k in [a, b, c, d] {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: grid[k].0,
+                uv: grid[k].2,
+                color: col,
+            });
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 2, base + 1, base + 3);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, Color32::from_rgb(55, 66, 88)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.left_bottom() + egui::vec2(6.0, -6.0),
+        egui::Align2::LEFT_BOTTOM,
+        format!("{map_name} — drag: rotate, wheel: zoom"),
+        egui::FontId::proportional(10.0),
+        Color32::from_rgb(160, 175, 200),
+    );
+    response
 }

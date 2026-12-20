@@ -39,6 +39,16 @@ pub fn canonical_channel(name: &str) -> String {
     name.trim().trim_start_matches('#').to_string()
 }
 
+/// Spring lobbies commonly escape newlines in channel topics as a literal
+/// `\n`. Decode those for display/state so the UI never shows "\n".
+pub fn decode_topic(raw: &str) -> String {
+    raw.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\r", "")
+        .trim_end()
+        .to_string()
+}
+
 pub fn display_channel(name: &str) -> String {
     if name.starts_with("__battle__") || name.starts_with('@') || name.starts_with('#') {
         name.to_string()
@@ -598,7 +608,7 @@ impl LobbyState {
                 ch.user_count = Some(user_count);
                 if let Some(t) = topic {
                     if !t.is_empty() {
-                        ch.topic = t;
+                        ch.topic = decode_topic(&t);
                     }
                 }
             }
@@ -619,7 +629,7 @@ impl LobbyState {
                     .channels
                     .entry(channel.clone())
                     .or_insert_with(|| ChannelState::new(channel.clone()));
-                ch.topic = topic;
+                ch.topic = decode_topic(&topic);
                 ch.topic_user = topic_user;
             }
             ServerMessage::Join { channel } => {
@@ -1661,5 +1671,18 @@ mod tests {
         s.current_battle = Some(cb);
         assert_eq!(s.current_battle.as_ref().unwrap().available_team(), 1);
         assert_eq!(s.current_battle.as_ref().unwrap().available_ally(), 1);
+    }
+
+    #[test]
+    fn topic_newlines_are_decoded() {
+        assert_eq!(decode_topic("hello\\nworld"), "hello\nworld");
+        let mut s = state_logged_in();
+        s.apply(ServerMessage::Join { channel: "test".into() });
+        s.apply(ServerMessage::ChannelTopic {
+            channel: "test".into(),
+            user: "bob".into(),
+            topic: "line1\\nline2".into(),
+        });
+        assert_eq!(s.channels.get("test").unwrap().topic, "line1\nline2");
     }
 }

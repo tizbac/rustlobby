@@ -11,11 +11,13 @@ use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr, CString};
 use std::io::{self, BufRead, Write};
 
+use base64::Engine as _;
 use libloading::Library;
 use serde_json::{json, Value};
 
 use crate::{
-    GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, WorkerOp, WorkerRequest, WorkerResponse,
+    GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, MapLayer, MapPreview, WorkerOp,
+    WorkerRequest, WorkerResponse,
 };
 
 type InitFn = unsafe extern "C" fn(bool, i32) -> i32;
@@ -46,6 +48,10 @@ type AddAllArchivesFn = unsafe extern "C" fn(*const c_char);
 type RemoveAllArchivesFn = unsafe extern "C" fn();
 type GetSideCountFn = unsafe extern "C" fn() -> i32;
 type GetSideNameFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetMinimapFn = unsafe extern "C" fn(*const c_char, i32) -> *mut u16;
+type GetInfoMapSizeFn =
+    unsafe extern "C" fn(*const c_char, *const c_char, *mut i32, *mut i32) -> i32;
+type GetInfoMapFn = unsafe extern "C" fn(*const c_char, *const c_char, *mut u8, i32) -> i32;
 
 fn cstr_to_string(p: *const c_char) -> String {
     if p.is_null() {
@@ -398,6 +404,111 @@ impl UnitSyncLib {
         Err(format!("game not found: {wanted}"))
     }
 
+    fn map_preview(&self, name: &str, mip_level: i32) -> Result<MapPreview, String> {
+        let mip_level = mip_level.clamp(0, 8);
+        let get_minimap = self.get::<GetMinimapFn>(b"GetMinimap\0")?;
+        let cname = CString::new(name).map_err(|_| "invalid map name".to_string())?;
+        let dim = (1024u32 >> mip_level) as usize;
+        unsafe {
+            let ptr = get_minimap(cname.as_ptr(), mip_level);
+            if ptr.is_null() {
+                return Err(format!(
+                    "GetMinimap failed for {name} (missing map or unsupported format)"
+                ));
+            }
+            let pixels = std::slice::from_raw_parts(ptr, dim * dim);
+            let mut bytes = Vec::with_capacity(dim * dim * 2);
+            for px in pixels {
+                bytes.extend_from_slice(&px.to_le_bytes());
+            }
+            Ok(MapPreview {
+                name: name.to_string(),
+                width: dim as u32,
+                height: dim as u32,
+                mip_level,
+                rgb565_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            })
+        }
+    }
+
+    fn map_layer(&self, name: &str, kind: &str) -> Result<MapLayer, String> {
+        let size_fn = self.get::<GetInfoMapSizeFn>(b"GetInfoMapSize\0")?;
+        let map_fn = self.get::<GetInfoMapFn>(b"GetInfoMap\0")?;
+        let cname = CString::new(name).map_err(|_| "invalid map name".to_string())?;
+        let layer_cstr = match kind {
+            "height" => CString::new("height").unwrap(),
+            "metal" => CString::new("metal").unwrap(),
+            other => return Err(format!("unknown map layer: {other}")),
+        };
+        let mut w: i32 = 0;
+        let mut h: i32 = 0;
+        let ok = unsafe { size_fn(cname.as_ptr(), layer_cstr.as_ptr(), &mut w, &mut h) };
+        if ok <= 0 || w <= 0 || h <= 0 {
+            return Err(format!(
+                "infomap '{kind}' not available for map {name} (missing map or unsupported format)"
+            ));
+        }
+        let w = w as usize;
+        let h = h as usize;
+        let count = w * h;
+        let mut rgb565: Vec<u16> = Vec::with_capacity(count);
+        let mut raw16_b64 = None;
+        if kind == "height" {
+            let mut buf = vec![0u8; count * 2];
+            let read = unsafe {
+                map_fn(cname.as_ptr(), layer_cstr.as_ptr(), buf.as_mut_ptr(), 2)
+            };
+            if read <= 0 {
+                return Err(format!("GetInfoMap height failed for {name}"));
+            }
+            let bytes: Vec<u8> = buf
+                .chunks_exact(2)
+                .flat_map(|c| u16::from_le_bytes([c[0], c[1]]).to_le_bytes())
+                .collect();
+            raw16_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
+            let mut vals = Vec::with_capacity(count);
+            let mut min_v = u16::MAX;
+            let mut max_v = 0u16;
+            for c in buf.chunks_exact(2) {
+                let v = u16::from_le_bytes([c[0], c[1]]);
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+                vals.push(v);
+            }
+            let range = (max_v.saturating_sub(min_v)).max(1) as u32;
+            for v in vals {
+                let g = (((v.saturating_sub(min_v)) as u32 * 255) / range).min(255) as u16;
+                rgb565.push(((g >> 3) << 11) | ((g >> 2) << 5) | (g >> 3));
+            }
+        } else {
+            let mut buf = vec![0u8; count];
+            let read =
+                unsafe { map_fn(cname.as_ptr(), layer_cstr.as_ptr(), buf.as_mut_ptr(), 1) };
+            if read <= 0 {
+                return Err(format!("GetInfoMap metal failed for {name}"));
+            }
+            for v in buf {
+                let v = v as u16;
+                let r = (v * 4).min(255) >> 3;
+                let g = ((v * 3) / 4).min(255) >> 2;
+                let b = (v / 4).min(255) >> 3;
+                rgb565.push((r << 11) | (g << 5) | b);
+            }
+        }
+        let mut color_bytes = Vec::with_capacity(count * 2);
+        for px in rgb565 {
+            color_bytes.extend_from_slice(&px.to_le_bytes());
+        }
+        Ok(MapLayer {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            width: w as u32,
+            height: h as u32,
+            rgb565_b64: base64::engine::general_purpose::STANDARD.encode(&color_bytes),
+            raw16_b64,
+        })
+    }
+
     fn sides(&self, game: &str) -> Result<Vec<String>, String> {
         let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
         let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
@@ -530,6 +641,16 @@ impl Worker {
             WorkerOp::MapInfo { name } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.map_info(&name)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::MapPreview { name, mip_level } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.map_preview(&name, mip_level.unwrap_or(2))?)
+                    .map_err(|e| e.to_string())?)
+            }
+            WorkerOp::MapLayer { name, kind } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.map_layer(&name, &kind)?)
+                    .map_err(|e| e.to_string())?)
             }
             WorkerOp::GameInfo { name } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;

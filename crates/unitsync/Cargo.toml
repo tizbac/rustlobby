@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 crossbeam-channel.workspace = true
 libloading.workspace = true
 serde.workspace = true

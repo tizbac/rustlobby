@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Tiziano Bacocco
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -16,10 +16,12 @@ use lobby_core::{
 use lobby_downloader::{RapidPackage, SpringFilesResult};
 use lobby_protocol::{LobbyProtocol, SpringProtocol};
 use lobby_unitsync::{
-    discover_engines, EngineInfo, GameEntry, GameInfo, MapEntry, MapInfo, UnitsyncClient,
+    discover_engines, EngineInfo, GameEntry, GameInfo, MapEntry, MapInfo, MapPreview, UnitsyncClient,
     UnitsyncEvent,
 };
+use base64::Engine as _;
 
+use crate::settings::{self, AppSettings};
 use crate::util::{default_spring_root, setup_style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +208,25 @@ impl Default for HostBattleForm {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapPreviewTab {
+    Map,
+    Height,
+    Metal,
+    Preview3D,
+}
+
+impl MapPreviewTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            MapPreviewTab::Map => "Map",
+            MapPreviewTab::Height => "Height",
+            MapPreviewTab::Metal => "Metal",
+            MapPreviewTab::Preview3D => "3D",
+        }
+    }
+}
+
 pub struct BattleRoomUi {
     pub script_key: String,
     pub script_value: String,
@@ -221,6 +242,11 @@ pub struct BattleRoomUi {
     pub bot_color_idx: usize,
     pub chat_input: String,
     pub map_query: String,
+    pub preview_tab: MapPreviewTab,
+    pub terrain_yaw: f32,
+    pub terrain_pitch: f32,
+    pub terrain_zoom: f32,
+    pub startrect_drag: Option<(f32, f32)>,
 }
 
 impl Default for BattleRoomUi {
@@ -240,6 +266,11 @@ impl Default for BattleRoomUi {
             bot_color_idx: 1,
             chat_input: String::new(),
             map_query: String::new(),
+            preview_tab: MapPreviewTab::Map,
+            terrain_yaw: 0.6,
+            terrain_pitch: 0.75,
+            terrain_zoom: 1.0,
+            startrect_drag: None,
         }
     }
 }
@@ -313,6 +344,18 @@ pub enum GameExitMsg {
     },
 }
 
+pub struct MapPreviewTex {
+    pub texture: egui::TextureHandle,
+}
+
+#[derive(Clone)]
+pub struct HeightmapRaw {
+    pub width: u32,
+    pub height: u32,
+    /// Raw little-endian u16 height samples.
+    pub values: Vec<u16>,
+}
+
 pub struct LobbyApp {
     pub protocol: Arc<dyn LobbyProtocol>,
     pub client: LobbyClient,
@@ -347,6 +390,18 @@ pub struct LobbyApp {
     pub game_event_tx: Sender<GameExitMsg>,
     pub game_event_rx: Receiver<GameExitMsg>,
     pub game_pid: Option<u32>,
+
+    pub save_credentials: bool,
+    pub credential_message: Option<String>,
+    pub map_previews: HashMap<String, MapPreviewTex>,
+    pub map_preview_requested: HashSet<String>,
+    pub map_preview_pending: VecDeque<String>,
+    pub map_preview_failed: HashSet<String>,
+    pub map_layers: HashMap<(String, String), MapPreviewTex>,
+    pub map_layers_requested: HashSet<(String, String)>,
+    pub map_layers_pending: VecDeque<(String, String)>,
+    pub map_layers_failed: HashSet<(String, String)>,
+    pub map_height_raw: HashMap<String, HeightmapRaw>,
 }
 
 impl LobbyApp {
@@ -356,16 +411,28 @@ impl LobbyApp {
         let client = LobbyClient::new(protocol.clone());
         let state = LobbyState::new();
         let unitsync = UnitsyncClient::spawn();
-        let root = default_spring_root();
+        let saved = AppSettings::load();
+        let root = if saved.spring_root.trim().is_empty() {
+            default_spring_root()
+        } else {
+            PathBuf::from(saved.spring_root.trim())
+        };
         let mut usync = UnitsyncUi::default();
+        if !saved.unitsync_path.trim().is_empty() {
+            usync.path = saved.unitsync_path.trim().to_string();
+            usync.auto_load_unitsync = false;
+        }
         if let Ok(path) = std::env::var("RUSTLOBBY_UNITSYNC_PATH") {
             usync.path = path;
             usync.auto_load_unitsync = false;
         }
         let mut chat = ChatUi::default();
-        chat.show_irc_colors = true;
+        chat.show_irc_colors = saved.show_irc_colors;
         chat.tabs.push(ChatTab::Server);
         chat.active = Some(ChatTab::Server);
+        let mut state = state;
+        state.auto_accept_join_requests = saved.auto_accept_join_requests;
+        state.join_battle_as_player = saved.join_battle_as_player;
         let (game_event_tx, game_event_rx) = unbounded();
         let mut app = Self {
             protocol,
@@ -373,12 +440,20 @@ impl LobbyApp {
             state,
             unitsync,
             main_tab: MainTab::Chat,
-            login_host: "lobby.springrts.com".into(),
-            login_port: "8200".into(),
-            login_user: String::new(),
+            login_host: if saved.server_host.trim().is_empty() {
+                "lobby.springrts.com".into()
+            } else {
+                saved.server_host.clone()
+            },
+            login_port: if saved.server_port.trim().is_empty() {
+                "8200".into()
+            } else {
+                saved.server_port.clone()
+            },
+            login_user: saved.username.clone(),
             login_pass: String::new(),
             register_mode: false,
-            register_email: String::new(),
+            register_email: saved.email.clone(),
             chat,
             battle_list: BattleListUi::default(),
             host_form: HostBattleForm::default(),
@@ -398,7 +473,29 @@ impl LobbyApp {
             game_event_tx,
             game_event_rx,
             game_pid: None,
+            save_credentials: saved.save_credentials,
+            credential_message: None,
+            map_previews: HashMap::new(),
+            map_preview_requested: HashSet::new(),
+            map_preview_pending: VecDeque::new(),
+            map_preview_failed: HashSet::new(),
+            map_layers: HashMap::new(),
+            map_layers_requested: HashSet::new(),
+            map_layers_pending: VecDeque::new(),
+            map_layers_failed: HashSet::new(),
+            map_height_raw: HashMap::new(),
         };
+        if app.save_credentials && !app.login_user.trim().is_empty() {
+            match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
+                Ok(pw) => {
+                    app.login_pass = pw;
+                    app.credential_message = Some("Credentials loaded from system keyring".into());
+                }
+                Err(e) => {
+                    app.credential_message = Some(e);
+                }
+            }
+        }
         app.start_engine_scan();
         if app.usync.path.is_empty() {
             // Try common locations immediately; engine scan will refine later.
@@ -417,6 +514,122 @@ impl LobbyApp {
             app.usync.auto_load_unitsync = false;
         }
         app
+    }
+
+    pub fn save_settings(&mut self) -> Result<(), String> {
+        let settings = AppSettings {
+            server_host: self.login_host.trim().to_string(),
+            server_port: self.login_port.trim().to_string(),
+            username: self.login_user.trim().to_string(),
+            email: self.register_email.trim().to_string(),
+            save_credentials: self.save_credentials,
+            spring_root: self.downloads.root.clone(),
+            unitsync_path: self.usync.path.clone(),
+            show_irc_colors: self.chat.show_irc_colors,
+            auto_accept_join_requests: self.state.auto_accept_join_requests,
+            join_battle_as_player: self.state.join_battle_as_player,
+        };
+        let mut result = settings.save();
+        let username = self.login_user.trim().to_string();
+        if !username.is_empty() && !self.login_host.trim().is_empty() {
+            if self.save_credentials {
+                if !self.login_pass.is_empty() {
+                    if let Err(e) = settings::keyring_save(
+                        self.login_host.trim(),
+                        self.login_port.trim(),
+                        &username,
+                        &self.login_pass,
+                    ) {
+                        if result.is_ok() {
+                            result = Err(e);
+                        }
+                    }
+                }
+            } else if let Err(e) = settings::keyring_delete(
+                self.login_host.trim(),
+                self.login_port.trim(),
+                &username,
+            ) {
+                self.state.log_console(format!("keyring delete: {e}"));
+            }
+        }
+        result
+    }
+
+    pub fn on_save_credentials_toggled(&mut self) {
+        match self.save_settings() {
+            Ok(()) => {
+                self.credential_message = Some(if self.save_credentials {
+                    "Credentials saved in the system keyring".into()
+                } else {
+                    "Saved credentials removed from the system keyring".into()
+                });
+            }
+            Err(e) => {
+                self.credential_message = Some(format!("Could not use system keyring: {e}"));
+                self.show_toast(format!("Keyring error: {e}"));
+            }
+        }
+    }
+
+    pub fn request_map_preview(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() || !self.usync.loaded {
+            return;
+        }
+        let key = name.to_lowercase();
+        if self.map_previews.contains_key(&key)
+            || self.map_preview_requested.contains(&key)
+            || self.map_preview_failed.contains(&key)
+        {
+            return;
+        }
+        self.map_preview_requested.insert(key.clone());
+        self.map_preview_pending.push_back(key);
+        self.unitsync.map_preview(name.to_string(), Some(2));
+    }
+
+    pub fn request_map_layer(&mut self, name: &str, kind: &str) {
+        let name = name.trim();
+        if name.is_empty() || !self.usync.loaded {
+            return;
+        }
+        let key = (name.to_lowercase(), kind.to_string());
+        if self.map_layers.contains_key(&key)
+            || self.map_layers_requested.contains(&key)
+            || self.map_layers_failed.contains(&key)
+        {
+            return;
+        }
+        self.map_layers_requested.insert(key.clone());
+        self.map_layers_pending.push_back(key);
+        self.unitsync.map_layer(name.to_string(), kind.to_string());
+    }
+
+    pub fn map_layer_texture(&self, name: &str, kind: &str) -> Option<&egui::TextureHandle> {
+        self.map_layers
+            .get(&(name.to_lowercase(), kind.to_string()))
+            .map(|l| &l.texture)
+    }
+
+    pub fn map_height_raw(&self, name: &str) -> Option<&HeightmapRaw> {
+        self.map_height_raw.get(&name.to_lowercase())
+    }
+
+    pub fn clear_map_caches(&mut self) {
+        self.map_previews.clear();
+        self.map_preview_requested.clear();
+        self.map_preview_pending.clear();
+        self.map_preview_failed.clear();
+        self.map_layers.clear();
+        self.map_layers_requested.clear();
+        self.map_layers_pending.clear();
+        self.map_layers_failed.clear();
+        self.map_height_raw.clear();
+    }
+
+    pub fn map_preview(&self, name: &str) -> Option<&MapPreviewTex> {
+        self.map_previews.get(&name.to_lowercase())
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -518,7 +731,7 @@ impl LobbyApp {
         }
     }
 
-    fn handle_unitsync_event(&mut self, ev: UnitsyncEvent) {
+    fn handle_unitsync_event(&mut self, ctx: &egui::Context, ev: UnitsyncEvent) {
         match ev {
             UnitsyncEvent::Loaded(data) => {
                 self.usync.loaded = true;
@@ -536,6 +749,7 @@ impl LobbyApp {
                 self.usync.auto_load_unitsync = false;
                 self.battle_sides.clear();
                 self.battle_sides_game = None;
+                self.clear_map_caches();
                 self.state.log_console(format!(
                     "unitsync loaded: {} ({})",
                     data.path, data.version
@@ -596,6 +810,68 @@ impl LobbyApp {
                 }
                 self.usync.selected_map = Some(info);
             }
+            UnitsyncEvent::MapPreview(preview) => {
+                let key = preview.name.to_lowercase();
+                self.map_preview_requested.remove(&key);
+                self.map_preview_pending.retain(|k| k != &key);
+                match decode_map_preview(&preview) {
+                    Ok(image) => {
+                        let texture = ctx.load_texture(
+                            format!("map_preview_{key}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.map_previews.insert(key, MapPreviewTex { texture });
+                    }
+                    Err(e) => {
+                        self.map_preview_failed.insert(key);
+                        self.state
+                            .log_console(format!("map preview decode failed: {e}"));
+                    }
+                }
+            }
+            UnitsyncEvent::MapLayer(layer) => {
+                let map_key = layer.name.to_lowercase();
+                let key = (map_key.clone(), layer.kind.clone());
+                self.map_layers_requested.remove(&key);
+                self.map_layers_pending.retain(|k| k != &key);
+                match decode_rgb565(&layer.rgb565_b64, layer.width, layer.height) {
+                    Ok(image) => {
+                        let texture = ctx.load_texture(
+                            format!("map_layer_{map_key}_{}", layer.kind),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.map_layers.insert(key.clone(), MapPreviewTex { texture });
+                        if layer.kind == "height" {
+                            if let Some(raw_b64) = &layer.raw16_b64 {
+                                if let Ok(raw) = base64::engine::general_purpose::STANDARD
+                                    .decode(raw_b64.as_bytes())
+                                {
+                                    let values: Vec<u16> = raw
+                                        .chunks_exact(2)
+                                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                                        .collect();
+                                    if values.len() == (layer.width * layer.height) as usize {
+                                        self.map_height_raw.insert(
+                                            map_key.clone(),
+                                            HeightmapRaw {
+                                                width: layer.width,
+                                                height: layer.height,
+                                                values,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.map_layers_failed.insert(key);
+                        self.state.log_console(format!("map layer decode failed: {e}"));
+                    }
+                }
+            }
             UnitsyncEvent::Sides(sides) => {
                 self.battle_sides = sides;
                 self.state.log_console(format!(
@@ -646,6 +922,17 @@ impl LobbyApp {
             UnitsyncEvent::Error { op, message } => {
                 self.state
                     .log_console(format!("unitsync {op} error: {message}"));
+                if op == "map_preview" {
+                    if let Some(key) = self.map_preview_pending.pop_front() {
+                        self.map_preview_requested.remove(&key);
+                        self.map_preview_failed.insert(key);
+                    }
+                } else if op == "map_layer" {
+                    if let Some(key) = self.map_layers_pending.pop_front() {
+                        self.map_layers_requested.remove(&key);
+                        self.map_layers_failed.insert(key);
+                    }
+                }
                 if op == "load" {
                     self.usync.loading = false;
                     self.usync.loaded = false;
@@ -698,7 +985,7 @@ impl LobbyApp {
         }
     }
 
-    fn poll_background(&mut self) {
+    fn poll_background(&mut self, ctx: &egui::Context) {
         // Network events
         let events = self.client.drain();
         for ev in events {
@@ -707,7 +994,7 @@ impl LobbyApp {
         // UnitSync events
         let uevents = self.unitsync.drain();
         for ev in uevents {
-            self.handle_unitsync_event(ev);
+            self.handle_unitsync_event(ctx, ev);
         }
         // Download events
         while let Ok(msg) = self.downloads.event_rx.try_recv() {
@@ -1233,8 +1520,8 @@ impl LobbyApp {
 
 impl eframe::App for LobbyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll_background();
         let ctx = ui.ctx().clone();
+        self.poll_background(&ctx);
         self.top_bar(ui);
         self.side_bar(ui);
         self.central(ui);
@@ -1243,3 +1530,40 @@ impl eframe::App for LobbyApp {
     }
 }
 
+
+impl Drop for LobbyApp {
+    fn drop(&mut self) {
+        let _ = self.save_settings();
+    }
+}
+
+fn decode_map_preview(preview: &MapPreview) -> Result<egui::ColorImage, String> {
+    decode_rgb565(&preview.rgb565_b64, preview.width, preview.height)
+}
+
+fn decode_rgb565(b64: &str, width: u32, height: u32) -> Result<egui::ColorImage, String> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("base64: {e}"))?;
+    let w = width as usize;
+    let h = height as usize;
+    if raw.len() != w * h * 2 {
+        return Err(format!(
+            "unexpected minimap byte length {} (expected {})",
+            raw.len(),
+            w * h * 2
+        ));
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for chunk in raw.chunks_exact(2) {
+        let c = u16::from_le_bytes([chunk[0], chunk[1]]);
+        let r5 = ((c >> 11) & 0x1f) as u32;
+        let g6 = ((c >> 5) & 0x3f) as u32;
+        let b5 = (c & 0x1f) as u32;
+        let r = ((r5 * 255 + 15) / 31) as u8;
+        let g = ((g6 * 255 + 31) / 63) as u8;
+        let b = ((b5 * 255 + 15) / 31) as u8;
+        pixels.push(egui::Color32::from_rgb(r, g, b));
+    }
+    Ok(egui::ColorImage::new([w, h], pixels))
+}

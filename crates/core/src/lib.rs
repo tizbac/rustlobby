@@ -13,7 +13,8 @@ pub use lobby_protocol::{
 };
 pub use net::{LobbyClient, NetEvent};
 pub use state::{
-    canonical_channel, decode_spring_color, display_channel, spring_color, BattleMember,
+    canonical_channel, decode_spring_color, decode_topic, display_channel, spring_color,
+    BattleMember,
     BattleState, ChannelState, ChatKind, ChatLine, ChatTarget, ConnectionState, CurrentBattle,
     LobbyState, UserState, BATTLE_COLOR_PALETTE,
 };

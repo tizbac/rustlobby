@@ -19,10 +19,14 @@ self-contained, swappable protocol crate.
   - `/me`, `/join`, `/leave`, `/msg`, `/topic`, `/away`, `/back`, `/ignore`, `/unignore`, `/friend`, `/unfriend`, `/ring`, `/whois`, `/changepassword`, `/ping`, `/quit`, `/raw`
   - **IRC coloring/formatting**: mIRC color codes (`\x03fg[,bg]`, 16-color palette, 99 reset), bold (`\x02`), italic (`\x1d`), underline (`\x1f`), strikethrough (`\x1e`), reverse (`\x16`), reset (`\x0f`), with input toolbar buttons
   - Timestamps, per-user deterministic name colors (team colors in battle), unread markers, auto-open PM tabs, user context menu (PM/info/ignore/friend)
+  - Autoscroll in all chats (channels/PMs/server messages/battle chat) via egui `stick_to_bottom(true)`: follows new messages while at the bottom and stays put if you scroll up
+  - Literal `\n`/`\r\n` escapes in channel topics are decoded and displayed as real newlines
+  - Optional "Save credentials" checkbox stores the password in the **system keyring** (Secret Service/Keychain/Credential Manager via the `keyring` crate), never in the JSON settings file
 - **Battles**
   - Live battle list with filter, password field, battle details, host form
   - Hosting and joining battles, script password generation, `REQUESTBATTLESTATUS` auto-response
-  - Battle room: player table (team, ally, color palette, ready, play/spectate, handicap), bot add/remove/update, script tags/mod settings, start rectangles, host lock/map change, map-picking from UnitSync
+  - Battle list uses consistent fixed-width rows with per-battle map preview thumbnails and a detail panel with a larger map preview
+  - Battle room: 4-tab map preview (Map with start-box overlay, Heightmap, Metalmap, 3D heightfield rendered from heightmap geometry + minimap texture with rotate/zoom), host can drag on the Map tab to draw start boxes; player table (team, ally, color palette, ready, play/spectate, handicap), bot add/remove/update, script tags/mod settings, start rectangles, host lock/map change, map-picking from UnitSync
   - Host controls: kick, ring, force team/ally/color, force spectator, handicap
   - Game launch from the Battle Room: writes `<spring-root>/script.txt` (players, teams, bots, start rects, restrictions, map/mod options, side names from UnitSync) and spawns the engine **detached** from the lobby (`setsid()` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows, stdio redirected to `rustlobby-spring.log`) so closing or crashing the lobby does not kill the running game. The lobby reports `MYSTATUS` ingame/back automatically.
   - Resource status in battle room (map/game/engine installed or missing) with buttons to search/download missing resources

@@ -127,87 +127,233 @@ impl LobbyApp {
         }
 
         let filter = self.battle_list.filter.to_lowercase();
-        let my_name = self.state.username.clone();
         let mut join_action: Option<i32> = None;
         let mut select_action: Option<i32> = None;
 
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .id_salt("battles_scroll")
-            .show(ui, |ui| {
-                egui::Grid::new("battles_grid")
-                    .num_columns(7)
-                    .striped(true)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("ID").strong());
-                        ui.label(RichText::new("Title / Host").strong());
-                        ui.label(RichText::new("Game").strong());
-                        ui.label(RichText::new("Map").strong());
-                        ui.label(RichText::new("Players").strong());
-                        ui.label(RichText::new("Engine").strong());
-                        ui.label(RichText::new("").strong());
-                        ui.end_row();
+        // Request map previews for visible battles and the selected detail.
+        for b in &battles {
+            self.request_map_preview(&b.map);
+        }
+        if let Some(id) = self.battle_list.selected_battle {
+            if let Some(map) = self.state.battles.get(&id).map(|b| b.map.clone()) {
+                self.request_map_preview(&map);
+            }
+        }
+        if battles.is_empty() {
+            ui.label(
+                RichText::new("No battles open right now.")
+                    .italics()
+                    .color(Color32::from_rgb(140, 150, 170)),
+            );
+        } else {
+            const ROW_H: f32 = 56.0;
+            const C_PREVIEW: f32 = 56.0;
+            const C_ID: f32 = 42.0;
+            const C_TITLE: f32 = 250.0;
+            const C_GAME: f32 = 180.0;
+            const C_MAP: f32 = 170.0;
+            const C_PLAYERS: f32 = 100.0;
+            const C_ENGINE: f32 = 125.0;
+            const C_ACTION: f32 = 118.0;
 
-                        for b in &battles {
-                            let hay = format!(
-                                "{} {} {} {} {}",
-                                b.id, b.title, b.host, b.map, b.mod_name
-                            )
-                            .to_lowercase();
-                            if !filter.is_empty() && !hay.contains(&filter) {
-                                continue;
-                            }
-                            ui.label(format!("#{}", b.id));
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(truncate(&b.title, 34)).strong());
-                                ui.label(
-                                    RichText::new(format!(
-                                        "host: {} {}{}",
-                                        b.host,
-                                        if b.passworded { "🔒" } else { "" },
-                                        if b.locked { " [locked]" } else { "" }
-                                    ))
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(150, 165, 190)),
-                                );
-                            });
-                            ui.label(truncate(&b.mod_name, 28));
-                            ui.label(truncate(&b.map, 28));
-                            ui.label(format!(
-                                "{}/{} (spec {})",
-                                b.users.len(),
-                                b.max_players,
-                                b.spectators
-                            ));
-                            ui.label(format!("{} {}", b.engine, b.version));
-                            let is_mine = self
-                                .state
-                                .current_battle
-                                .as_ref()
-                                .is_some_and(|cb| cb.battle_id == b.id);
-                            ui.horizontal(|ui| {
-                                if is_mine {
-                                    ui.label(
-                                        RichText::new("Joined").color(Color32::from_rgb(
-                                            90, 190, 120,
-                                        )),
-                                    );
-                                } else if ui
-                                    .add_enabled(!in_battle, egui::Button::new("Join"))
-                                    .clicked()
-                                {
-                                    select_action = Some(b.id);
-                                    join_action = Some(b.id);
-                                }
-                                if ui.small_button("Info").clicked() {
-                                    select_action = Some(b.id);
-                                }
-                            });
-                            ui.end_row();
-                        }
+            let header = |ui: &mut egui::Ui, width: f32, text: &str| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(text).strong().size(12.0));
+                    },
+                );
+            };
+
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .id_salt("battles_scroll")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        header(ui, C_PREVIEW, "Map");
+                        header(ui, C_ID, "ID");
+                        header(ui, C_TITLE, "Title / Host");
+                        header(ui, C_GAME, "Game");
+                        header(ui, C_MAP, "Map name");
+                        header(ui, C_PLAYERS, "Players");
+                        header(ui, C_ENGINE, "Engine");
+                        header(ui, C_ACTION, "Action");
                     });
-            });
+                    ui.separator();
+                    let mut row_index = 0usize;
+                    for b in &battles {
+                        let hay = format!(
+                            "{} {} {} {} {}",
+                            b.id, b.title, b.host, b.map, b.mod_name
+                        )
+                        .to_lowercase();
+                        if !filter.is_empty() && !hay.contains(&filter) {
+                            continue;
+                        }
+                        let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
+                        let selected = self.battle_list.selected_battle == Some(b.id);
+                        let is_mine = self
+                            .state
+                            .current_battle
+                            .as_ref()
+                            .is_some_and(|cb| cb.battle_id == b.id);
+                        let bg = if selected {
+                            Color32::from_rgb(39, 55, 78)
+                        } else if row_index % 2 == 0 {
+                            Color32::from_rgb(22, 27, 37)
+                        } else {
+                            Color32::from_rgb(26, 32, 44)
+                        };
+                        row_index += 1;
+                        egui::Frame::NONE
+                            .fill(bg)
+                            .corner_radius(3.0)
+                            .inner_margin(egui::Margin::symmetric(4, 3))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    // Map preview thumbnail
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(48.0, 48.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let painter = ui.painter_at(rect);
+                                    painter.rect_filled(
+                                        rect,
+                                        3.0,
+                                        Color32::from_rgb(12, 16, 24),
+                                    );
+                                    if let Some(tex) = &preview_tex {
+                                        painter.image(
+                                            tex.id(),
+                                            rect,
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
+                                        );
+                                    } else {
+                                        painter.text(
+                                            rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "…",
+                                            egui::FontId::proportional(14.0),
+                                            Color32::from_rgb(110, 125, 150),
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        select_action = Some(b.id);
+                                    }
+                                    ui.add_space(C_PREVIEW - 48.0 + 2.0);
+
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_ID, ROW_H - 8.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(RichText::new(format!("#{}", b.id)).strong());
+                                        },
+                                    );
+
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_TITLE, ROW_H - 8.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(truncate(&b.title, 32)).strong(),
+                                            );
+                                            let mut badges = format!("host: {}", b.host);
+                                            if b.passworded {
+                                                badges.push_str("  •  password");
+                                            }
+                                            if b.locked {
+                                                badges.push_str("  •  locked");
+                                            }
+                                            ui.label(
+                                                RichText::new(truncate(&badges, 40))
+                                                    .size(11.0)
+                                                    .color(Color32::from_rgb(145, 158, 182)),
+                                            );
+                                        },
+                                    );
+
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_GAME, ROW_H - 8.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(truncate(&b.mod_name, 24));
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_MAP, ROW_H - 8.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(truncate(&b.map, 22));
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_PLAYERS, ROW_H - 8.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.label(format!(
+                                                "{}/{}",
+                                                b.users.len(),
+                                                b.max_players
+                                            ));
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} spectators",
+                                                    b.spectators
+                                                ))
+                                                .size(10.0)
+                                                .color(Color32::from_rgb(145, 158, 182)),
+                                            );
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_ENGINE, ROW_H - 8.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(truncate(
+                                                    &format!("{} {}", b.engine, b.version),
+                                                    18,
+                                                ))
+                                                .size(11.0),
+                                            );
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(C_ACTION, ROW_H - 8.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            if is_mine {
+                                                ui.label(
+                                                    RichText::new("Joined").color(
+                                                        Color32::from_rgb(90, 190, 120),
+                                                    ),
+                                                );
+                                            } else if ui
+                                                .add_enabled(
+                                                    !in_battle,
+                                                    egui::Button::new("Join"),
+                                                )
+                                                .clicked()
+                                            {
+                                                select_action = Some(b.id);
+                                                join_action = Some(b.id);
+                                            }
+                                            if ui.small_button("Info").clicked() {
+                                                select_action = Some(b.id);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(3.0);
+                    }
+                });
+        }
 
         if let Some(id) = select_action {
             self.battle_list.selected_battle = Some(id);
@@ -215,43 +361,94 @@ impl LobbyApp {
         if let Some(id) = join_action {
             self.try_join_battle(id);
         }
-        let _ = my_name;
 
         if let Some(id) = self.battle_list.selected_battle {
             if let Some(b) = self.state.battles.get(&id).cloned() {
+                self.request_map_preview(&b.map);
+                let preview_tex = self.map_preview(&b.map).map(|p| p.texture.clone());
                 ui.separator();
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(22, 27, 37))
-                    .inner_margin(8.0)
+                    .inner_margin(10.0)
                     .corner_radius(6.0)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.heading(format!("#{} {}", b.id, b.title));
-                            if b.passworded {
-                                ui.label("password protected");
-                            }
-                            if b.locked {
-                                ui.label("locked");
-                            }
-                        });
-                        ui.label(format!(
-                            "Host: {} — {} {} — Game: {} — Map: {} ({})",
-                            b.host, b.engine, b.version, b.mod_name, b.map, b.map_hash
-                        ));
-                        ui.label(format!(
-                            "IP: {}:{} — NAT type {} — Rank {} — Players {}/{} — Spectators {} — Mod hash {}",
-                            b.ip, b.port, b.nat_type, b.rank, b.users.len(), b.max_players, b.spectators, b.map_hash
-                        ));
-                        if !b.users.is_empty() {
-                            ui.label(format!(
-                                "Users: {}",
-                                b.users.iter().cloned().collect::<Vec<_>>().join(", ")
-                            ));
-                        }
-                        ui.horizontal(|ui| {
-                            if !in_battle && ui.button("Join this battle").clicked() {
-                                self.try_join_battle(b.id);
-                            }
+                        ui.horizontal_top(|ui| {
+                            crate::util::draw_map_preview(
+                                ui,
+                                preview_tex.as_ref(),
+                                &b.map,
+                                180.0,
+                                None,
+                            );
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.heading(format!("#{} {}", b.id, b.title));
+                                    if b.passworded {
+                                        ui.label(
+                                            RichText::new("password protected")
+                                                .color(Color32::from_rgb(230, 175, 80)),
+                                        );
+                                    }
+                                    if b.locked {
+                                        ui.label(
+                                            RichText::new("locked")
+                                                .color(Color32::from_rgb(240, 130, 80)),
+                                        );
+                                    }
+                                });
+                                let kv = |ui: &mut egui::Ui, k: &str, v: String| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{k}:"))
+                                                .strong()
+                                                .color(Color32::from_rgb(150, 165, 190)),
+                                        );
+                                        ui.label(v);
+                                    });
+                                };
+                                kv(ui, "Host", format!("{} ({}:{})", b.host, b.ip, b.port));
+                                kv(
+                                    ui,
+                                    "Engine",
+                                    format!("{} {}", b.engine, b.version),
+                                );
+                                kv(ui, "Game", b.mod_name.clone());
+                                kv(
+                                    ui,
+                                    "Map",
+                                    format!("{}  (hash {})", b.map, b.map_hash),
+                                );
+                                kv(
+                                    ui,
+                                    "Players",
+                                    format!(
+                                        "{}/{}  (spectators {})",
+                                        b.users.len(),
+                                        b.max_players,
+                                        b.spectators
+                                    ),
+                                );
+                                kv(
+                                    ui,
+                                    "Details",
+                                    format!(
+                                        "NAT type {}  •  rank {}  •  mod hash {}",
+                                        b.nat_type, b.rank, b.map_hash
+                                    ),
+                                );
+                                if !b.users.is_empty() {
+                                    kv(
+                                        ui,
+                                        "Users",
+                                        b.users.iter().cloned().collect::<Vec<_>>().join(", "),
+                                    );
+                                }
+                                ui.add_space(4.0);
+                                if !in_battle && ui.button("Join this battle").clicked() {
+                                    self.try_join_battle(b.id);
+                                }
+                            });
                         });
                     });
             }
@@ -293,6 +490,10 @@ impl LobbyApp {
         let mut load_path: Option<String> = None;
         let mut lookup_map: Option<String> = None;
         let mut lookup_game: Option<String> = None;
+        if form.open && !form.map_name.trim().is_empty() {
+            self.request_map_preview(&form.map_name);
+        }
+        let host_preview_tex = self.map_preview(&form.map_name).map(|p| p.texture.clone());
         let maps = &self.usync.maps;
         let games = &self.usync.games;
         let engines = &self.usync.engines;
@@ -402,6 +603,30 @@ impl LobbyApp {
                         ui.end_row();
                     });
 
+                ui.separator();
+                ui.horizontal_top(|ui| {
+                    crate::util::draw_map_preview(
+                        ui,
+                        host_preview_tex.as_ref(),
+                        &form.map_name,
+                        150.0,
+                        None,
+                    );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Map preview").strong());
+                        ui.label(if form.map_name.trim().is_empty() {
+                            "(no map selected)".to_string()
+                        } else {
+                            form.map_name.clone()
+                        });
+                        ui.label(
+                            RichText::new("Preview is provided by the isolated UnitSync worker.")
+                                .size(10.0)
+                                .weak(),
+                        );
+                    });
+                });
                 ui.separator();
                 ui.label(RichText::new("Pick map from UnitSync").strong());
                 ui.horizontal(|ui| {

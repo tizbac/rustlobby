@@ -6,7 +6,7 @@ use lobby_core::{
     BattleMember, BattleStatus, ChatTarget, ClientCommand, BATTLE_COLOR_PALETTE,
 };
 
-use crate::app::LobbyApp;
+use crate::app::{LobbyApp, MapPreviewTab};
 use crate::util::{color_from_spring, draw_chat_line};
 
 fn next_color(current: i32) -> i32 {
@@ -199,6 +199,249 @@ impl LobbyApp {
             self.start_search_current();
             self.main_tab = crate::app::MainTab::Downloads;
             return;
+        }
+        ui.separator();
+
+        // ----- Map preview with 4 tabs: Map, Height, Metal, 3D -----
+        self.request_map_preview(&info.map);
+        match self.battle_room.preview_tab {
+            MapPreviewTab::Height => self.request_map_layer(&info.map, "height"),
+            MapPreviewTab::Metal => self.request_map_layer(&info.map, "metal"),
+            MapPreviewTab::Preview3D => self.request_map_layer(&info.map, "height"),
+            MapPreviewTab::Map => {}
+        }
+        let minimap_tex = self.map_preview(&info.map).map(|p| p.texture.clone());
+        let height_tex = self
+            .map_layer_texture(&info.map, "height")
+            .map(|t| t.clone());
+        let metal_tex = self
+            .map_layer_texture(&info.map, "metal")
+            .map(|t| t.clone());
+        let height_raw = self.map_height_raw(&info.map).cloned();
+        let mut new_preview_tab: Option<MapPreviewTab> = None;
+        let mut startrect_cmd: Option<ClientCommand> = None;
+        let mut remove_rect_ally: Option<u8> = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(318.0, 340.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        for tab in [
+                            MapPreviewTab::Map,
+                            MapPreviewTab::Height,
+                            MapPreviewTab::Metal,
+                            MapPreviewTab::Preview3D,
+                        ] {
+                            if ui
+                                .add(egui::Button::selectable(
+                                    self.battle_room.preview_tab == tab,
+                                    tab.label(),
+                                ))
+                                .clicked()
+                            {
+                                new_preview_tab = Some(tab);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    match self.battle_room.preview_tab {
+                        MapPreviewTab::Map => {
+                            let resp = crate::util::draw_map_preview(
+                                ui,
+                                minimap_tex.as_ref(),
+                                &info.map,
+                                280.0,
+                                Some(&cb.start_rects),
+                            );
+                            if cb.am_host {
+                                let rect = resp.rect;
+                                let norm = |p: egui::Pos2| {
+                                    (
+                                        ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
+                                        ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
+                                    )
+                                };
+                                if resp.drag_started() {
+                                    if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                                        let (nx, ny) = norm(p);
+                                        self.battle_room.startrect_drag = Some((nx, ny));
+                                    }
+                                }
+                                if let Some((sx, sy)) = self.battle_room.startrect_drag {
+                                    let cur = resp
+                                        .interact_pointer_pos()
+                                        .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                                        .map(norm);
+                                    if resp.dragged() {
+                                        if let Some((ex, ey)) = cur {
+                                            let x0 = sx.min(ex);
+                                            let y0 = sy.min(ey);
+                                            let x1 = sx.max(ex);
+                                            let y1 = sy.max(ey);
+                                            let tr = egui::Rect::from_min_max(
+                                                egui::pos2(
+                                                    rect.left() + x0 * rect.width(),
+                                                    rect.top() + y0 * rect.height(),
+                                                ),
+                                                egui::pos2(
+                                                    rect.left() + x1 * rect.width(),
+                                                    rect.top() + y1 * rect.height(),
+                                                ),
+                                            );
+                                            let color = crate::util::startbox_color(
+                                                self.battle_room.rect_ally,
+                                            );
+                                            let painter = ui.painter_at(rect);
+                                            painter.rect_filled(
+                                                tr,
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(
+                                                    color.r(),
+                                                    color.g(),
+                                                    color.b(),
+                                                    45,
+                                                ),
+                                            );
+                                            painter.rect_stroke(
+                                                tr,
+                                                1.0,
+                                                egui::Stroke::new(2.0, color),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                    }
+                                    if resp.drag_stopped() {
+                                        if let Some((ex, ey)) = cur {
+                                            let x0 = sx.min(ex);
+                                            let y0 = sy.min(ey);
+                                            let x1 = sx.max(ex);
+                                            let y1 = sy.max(ey);
+                                            if (x1 - x0) > 0.015 && (y1 - y0) > 0.015 {
+                                                startrect_cmd = Some(ClientCommand::AddStartRect {
+                                                    ally: self.battle_room.rect_ally,
+                                                    left: (x0 * 200.0).round() as u32,
+                                                    top: (y0 * 200.0).round() as u32,
+                                                    right: (x1 * 200.0).round() as u32,
+                                                    bottom: (y1 * 200.0).round() as u32,
+                                                });
+                                            }
+                                        }
+                                        self.battle_room.startrect_drag = None;
+                                    }
+                                }
+                            }
+                        }
+                        MapPreviewTab::Height => {
+                            crate::util::draw_map_preview(
+                                ui,
+                                height_tex.as_ref(),
+                                &info.map,
+                                280.0,
+                                None,
+                            );
+                            ui.label(
+                                RichText::new("Heightmap (min..max normalized to grayscale)")
+                                    .size(10.0)
+                                    .weak(),
+                            );
+                        }
+                        MapPreviewTab::Metal => {
+                            crate::util::draw_map_preview(
+                                ui,
+                                metal_tex.as_ref(),
+                                &info.map,
+                                280.0,
+                                None,
+                            );
+                            ui.label(
+                                RichText::new("Metalmap (warm = more metal)")
+                                    .size(10.0)
+                                    .weak(),
+                            );
+                        }
+                        MapPreviewTab::Preview3D => {
+                            crate::util::draw_terrain_3d(
+                                ui,
+                                minimap_tex.as_ref(),
+                                height_raw.as_ref(),
+                                &info.map,
+                                280.0,
+                                &mut self.battle_room.terrain_yaw,
+                                &mut self.battle_room.terrain_pitch,
+                                &mut self.battle_room.terrain_zoom,
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "3D preview: heightmap geometry + minimap texture; drag to rotate, wheel to zoom",
+                                )
+                                .size(10.0)
+                                .weak(),
+                            );
+                        }
+                    }
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.label(RichText::new(format!("Map: {}", info.map)).strong());
+                if !self.usync.loaded {
+                    ui.label(
+                        RichText::new("Load UnitSync to fetch map previews and layers.")
+                            .italics()
+                            .color(Color32::from_rgb(150, 165, 190)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Start boxes").strong());
+                if cb.start_rects.is_empty() {
+                    ui.label(
+                        RichText::new("No start rectangles set.")
+                            .italics()
+                            .color(Color32::from_rgb(140, 150, 170)),
+                    );
+                } else {
+                    for (ally, r) in &cb.start_rects {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(crate::util::startbox_color(*ally), "■");
+                            ui.label(format!(
+                                "Ally {ally}: left {} top {} right {} bottom {}",
+                                r.left, r.top, r.right, r.bottom
+                            ));
+                            if cb.am_host && ui.small_button("Remove").clicked() {
+                                remove_rect_ally = Some(*ally);
+                            }
+                        });
+                    }
+                }
+                if cb.am_host {
+                    ui.label(
+                        RichText::new(format!(
+                            "Drag on the Map tab to draw a start box for ally {} (change ally with the controls below).",
+                            self.battle_room.rect_ally
+                        ))
+                        .size(11.0)
+                        .color(Color32::from_rgb(160, 175, 200)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Tabs: Map (minimap + start boxes), Height, Metal, 3D (heightmap + minimap texture).",
+                    )
+                    .size(10.0)
+                    .weak(),
+                );
+            });
+        });
+        if let Some(tab) = new_preview_tab {
+            self.battle_room.preview_tab = tab;
+        }
+        if let Some(ally) = remove_rect_ally {
+            cmds.push(ClientCommand::RemoveStartRect { ally });
+        }
+        if let Some(cmd) = startrect_cmd {
+            cmds.push(cmd);
         }
         ui.separator();
 

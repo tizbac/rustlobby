@@ -7,6 +7,7 @@ mod battles_view;
 mod chat_view;
 mod console_view;
 mod downloads_view;
+mod settings;
 mod unitsync_view;
 mod util;
 

@@ -18,6 +18,7 @@ impl LobbyApp {
             );
             ui.add_space(16.0);
             let mut do_submit = false;
+            let mut save_toggled = false;
             egui::Frame::NONE
                 .fill(Color32::from_rgb(24, 29, 39))
                 .stroke(egui::Stroke::new(1.0, Color32::from_rgb(48, 58, 78)))
@@ -57,6 +58,22 @@ impl LobbyApp {
                             do_submit = true;
                         }
                     });
+                    if ui
+                        .checkbox(
+                            &mut self.save_credentials,
+                            "Save credentials (system keyring)",
+                        )
+                        .changed()
+                    {
+                        save_toggled = true;
+                    }
+                    if let Some(msg) = &self.credential_message {
+                        ui.label(
+                            RichText::new(msg)
+                                .size(11.0)
+                                .color(Color32::from_rgb(150, 170, 195)),
+                        );
+                    }
                     ui.checkbox(&mut self.register_mode, "Register a new account");
                     if self.register_mode {
                         ui.horizontal(|ui| {
@@ -120,6 +137,9 @@ impl LobbyApp {
                     .size(11.0)
                     .color(Color32::from_rgb(120, 132, 155)),
             );
+            if save_toggled {
+                self.on_save_credentials_toggled();
+            }
             if do_submit {
                 self.submit_login();
             }
@@ -186,6 +206,12 @@ impl LobbyApp {
                 self.state.login_error = Some(e.clone());
                 self.show_toast(e);
             }
+        }
+        if let Err(e) = self.save_settings() {
+            self.credential_message = Some(format!("Could not save settings/keyring: {e}"));
+            self.show_toast(format!("Settings/keyring: {e}"));
+        } else if self.save_credentials {
+            self.credential_message = Some("Credentials saved in system keyring".into());
         }
     }
 
@@ -359,23 +385,23 @@ impl LobbyApp {
                 .unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Topic:").strong());
-                if topic.is_empty() {
-                    ui.label(
-                        RichText::new("(no topic)")
-                            .italics()
-                            .color(Color32::from_rgb(130, 140, 160)),
-                    );
-                } else {
-                    ui.label(&topic);
-                }
                 if !topic_user.is_empty() {
                     ui.label(
-                        RichText::new(format!("— {topic_user}"))
+                        RichText::new(format!("set by {topic_user}"))
                             .italics()
                             .color(Color32::from_rgb(130, 140, 160)),
                     );
                 }
             });
+            if topic.is_empty() {
+                ui.label(
+                    RichText::new("(no topic)")
+                        .italics()
+                        .color(Color32::from_rgb(130, 140, 160)),
+                );
+            } else {
+                ui.add(egui::Label::new(RichText::new(&topic).color(Color32::from_rgb(200, 210, 225))).wrap());
+            }
             ui.separator();
         } else if let ChatTarget::Private(user) = &target {
             ui.horizontal(|ui| {

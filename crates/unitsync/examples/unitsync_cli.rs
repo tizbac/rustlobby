@@ -70,6 +70,18 @@ fn main() {
                     println!("Crashed (lobby alive): {msg}");
                     saw_crash = true;
                 }
+                UnitsyncEvent::MapPreview(p) => println!(
+                    "MapPreview: name={} {}x{} (mip {}) b64_len={}",
+                    p.name, p.width, p.height, p.mip_level, p.rgb565_b64.len()
+                ),
+                UnitsyncEvent::MapLayer(layer) => println!(
+                    "MapLayer: name={} kind={} {}x{} raw16={}",
+                    layer.name,
+                    layer.kind,
+                    layer.width,
+                    layer.height,
+                    layer.raw16_b64.is_some()
+                ),
                 UnitsyncEvent::Sides(sides) => println!("Sides: {:?}", sides),
                 UnitsyncEvent::Error { op, message } => println!("Error {op}: {message}"),
             }

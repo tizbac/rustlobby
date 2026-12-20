@@ -9,6 +9,7 @@ name = "rustlobby"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
 crossbeam-channel.workspace = true
 eframe.workspace = true
@@ -17,5 +18,7 @@ lobby-core = { path = "../core" }
 lobby-downloader = { path = "../downloader" }
 lobby-protocol = { path = "../protocol" }
 lobby-unitsync = { path = "../unitsync" }
+keyring.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 winit.workspace = true

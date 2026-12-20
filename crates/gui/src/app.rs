@@ -519,6 +519,9 @@ pub struct LobbyApp {
     pub rank_textures: HashMap<u8, egui::TextureHandle>,
     pub flag_textures: HashMap<String, egui::TextureHandle>,
     pub last_ring_event: u64,
+    pub battle_sync_key: Option<(i32, String, String)>,
+    pub battle_sync_engine_for: Option<String>,
+    pub battle_map_checksum_ok: Option<bool>,
 }
 
 impl LobbyApp {
@@ -608,6 +611,9 @@ impl LobbyApp {
             rank_textures: HashMap::new(),
             flag_textures: HashMap::new(),
             last_ring_event: 0,
+            battle_sync_key: None,
+            battle_sync_engine_for: None,
+            battle_map_checksum_ok: None,
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -898,6 +904,7 @@ impl LobbyApp {
                 self.battle_sides.clear();
                 self.battle_sides_game = None;
                 self.clear_map_caches();
+                self.battle_map_checksum_ok = None;
                 self.state.log_console(format!(
                     "unitsync loaded: {} ({})",
                     data.path, data.version
@@ -953,6 +960,16 @@ impl LobbyApp {
                                 map_hash: info.checksum as i32,
                                 map_name: info.name.clone(),
                             });
+                        }
+                    }
+                }
+                if let Some(battle) = self.state.current_battle_info().cloned() {
+                    if map_key(&battle.map) == map_key(&info.name) {
+                        if battle.map_hash != 0 {
+                            self.battle_map_checksum_ok =
+                                Some(info.checksum as i32 == battle.map_hash);
+                        } else {
+                            self.battle_map_checksum_ok = Some(true);
                         }
                     }
                 }
@@ -1071,6 +1088,11 @@ impl LobbyApp {
                 self.map_preview_requested.remove(&key);
                 self.map_preview_pending.retain(|k| k != &key);
                 self.map_layers_failed.retain(|(k, _)| k != &key);
+                if let Some(battle) = self.state.current_battle_info() {
+                    if map_key(&battle.map) == key {
+                        self.battle_map_checksum_ok = None;
+                    }
+                }
                 // Only refresh battles that actually use this map.
                 let mut maps_in_battles: Vec<String> = self
                     .state
@@ -1394,6 +1416,66 @@ impl LobbyApp {
             self.battle_sides.clear();
             self.battle_sides_game = None;
             self.battle_side_pictures.clear();
+            self.battle_sync_key = None;
+            self.battle_sync_engine_for = None;
+            self.battle_map_checksum_ok = None;
+        }
+
+        // Keep our battle sync flag accurate using the host engine's UnitSync.
+        if let Some(info) = self.state.current_battle_info().cloned() {
+            let battle_id = self
+                .state
+                .current_battle
+                .as_ref()
+                .map(|cb| cb.battle_id)
+                .unwrap_or(info.id);
+            let sig = (battle_id, info.map.clone(), info.mod_name.clone());
+            if self.battle_sync_key.as_ref() != Some(&sig) {
+                self.battle_sync_key = Some(sig);
+                self.battle_map_checksum_ok = None;
+            }
+            let engine_key = format!("{battle_id}:{}", info.version);
+            if self.battle_sync_engine_for.as_deref() != Some(engine_key.as_str()) {
+                self.battle_sync_engine_for = Some(engine_key);
+                if let Some(engine) = self
+                    .usync
+                    .engines
+                    .iter()
+                    .find(|e| e.version == info.version)
+                    .cloned()
+                {
+                    if let Some(path) = engine.unitsync_path.clone() {
+                        if path != self.usync.path || !self.usync.loaded {
+                            self.usync.active_engine_dir = Some(engine.directory.clone());
+                            self.load_unitsync(path);
+                        }
+                    }
+                }
+            }
+            if self.usync.loaded && self.battle_map_checksum_ok.is_none() {
+                if let Some(canonical) = self.resolve_map_name(&info.map) {
+                    self.unitsync.map_info(canonical);
+                } else {
+                    self.battle_map_checksum_ok = Some(false);
+                }
+            }
+            let map_ok = self.battle_map_checksum_ok.unwrap_or(true)
+                && self.map_is_installed(&info.map);
+            let game_ok = self.game_is_installed(&info.mod_name);
+            let sync_ok = map_ok && game_ok;
+            let mut pending_sync: Option<(lobby_core::BattleStatus, i32)> = None;
+            if let Some(cb_state) = self.state.current_battle.as_mut() {
+                if let Some(me) = cb_state.members.get_mut(&self.state.username) {
+                    let desired = if sync_ok { 1 } else { 2 };
+                    if me.status.sync != desired {
+                        me.status.sync = desired;
+                        pending_sync = Some((me.status, me.team_color));
+                    }
+                }
+            }
+            if let Some((status, team_color)) = pending_sync {
+                self.send_cmd(ClientCommand::MyBattleStatus { status, team_color });
+            }
         }
 
         // Auto-download missing map/game for the battle we are currently in

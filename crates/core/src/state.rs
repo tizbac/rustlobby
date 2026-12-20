@@ -1229,7 +1229,7 @@ impl LobbyState {
         status.id = team;
         status.ally = ally;
         status.ready = false;
-        status.sync = 2;
+        status.sync = 1;
         status.side = 0;
         status.handicap = 0;
         cb.members.insert(

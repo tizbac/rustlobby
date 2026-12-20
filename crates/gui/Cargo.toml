@@ -1,0 +1,21 @@
+[package]
+name = "rustlobby"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustlobby"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+crossbeam-channel.workspace = true
+eframe.workspace = true
+egui.workspace = true
+lobby-core = { path = "../core" }
+lobby-downloader = { path = "../downloader" }
+lobby-protocol = { path = "../protocol" }
+lobby-unitsync = { path = "../unitsync" }
+serde_json.workspace = true
+winit.workspace = true

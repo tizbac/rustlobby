@@ -1,0 +1,182 @@
+# RustLobby
+
+A from-scratch Rust lobby client for Spring RTS, inspired by SpringLobby and
+SkyLobby, with an egui (storytold apps) front-end, an isolated UnitSync worker
+process, a direct in-process downloader (no `pr-downloader` subprocess) and a
+self-contained, swappable protocol crate.
+
+**License:** GPL-3.0-or-later — Copyright (C) 2026 Tiziano Bacocco (see `LICENSE`).
+
+## Features
+
+- **Login / accounts**
+  - TCP lobby connection with Spring `STLS` StartTLS (needed by current uberserver to host battles)
+  - Login (`LOGIN` with `base64(md5(password))`), registration, agreement confirmation, MOTD, server list/compflags
+  - Login error/status feedback, automatic ping/RTT measurement, clean logout/disconnect
+- **Chat**
+  - Channels: join/leave, channel directory, topic display, user list with filter
+  - Channel chat (`SAY`/`SAYEX`), battle chat, private messages (`SAYPRIVATE`/`SAYPRIVATEEX`)
+  - `/me`, `/join`, `/leave`, `/msg`, `/topic`, `/away`, `/back`, `/ignore`, `/unignore`, `/friend`, `/unfriend`, `/ring`, `/whois`, `/changepassword`, `/ping`, `/quit`, `/raw`
+  - **IRC coloring/formatting**: mIRC color codes (`\x03fg[,bg]`, 16-color palette, 99 reset), bold (`\x02`), italic (`\x1d`), underline (`\x1f`), strikethrough (`\x1e`), reverse (`\x16`), reset (`\x0f`), with input toolbar buttons
+  - Timestamps, per-user deterministic name colors (team colors in battle), unread markers, auto-open PM tabs, user context menu (PM/info/ignore/friend)
+- **Battles**
+  - Live battle list with filter, password field, battle details, host form
+  - Hosting and joining battles, script password generation, `REQUESTBATTLESTATUS` auto-response
+  - Battle room: player table (team, ally, color palette, ready, play/spectate, handicap), bot add/remove/update, script tags/mod settings, start rectangles, host lock/map change, map-picking from UnitSync
+  - Host controls: kick, ring, force team/ally/color, force spectator, handicap
+  - Game launch from the Battle Room: writes `<spring-root>/script.txt` (players, teams, bots, start rects, restrictions, map/mod options, side names from UnitSync) and spawns the engine **detached** from the lobby (`setsid()` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows, stdio redirected to `rustlobby-spring.log`) so closing or crashing the lobby does not kill the running game. The lobby reports `MYSTATUS` ingame/back automatically.
+  - Resource status in battle room (map/game/engine installed or missing) with buttons to search/download missing resources
+- **Isolated UnitSync**
+  - `libunitsync.so` is **never loaded into the lobby process**
+  - The lobby spawns a separate worker process (`rustlobby --unitsync-worker`, or `RUSTLOBBY_UNITSYNC_WORKER`) and talks JSON-lines over stdin/stdout
+  - Worker crash is reported to the UI; the lobby stays alive and the worker is automatically restarted and the last library reloaded (with crash-loop protection)
+  - Map list, game/mod list, map/game info and checksums (computed lazily on selection; initial load skips expensive checksums of every archive)
+  - **Multiple installed engines** (`<spring-root>/engine/<name>` and `<spring-root>/engine/<platform>/<name>`), detected like SkyLobby via `spring-headless --sync-version` / `spring --version`; engines are listed in the UnitSync tab and host dialog and each can load its own `libunitsync.so`
+- **Direct downloads (no pr-downloader process)**
+  - SpringFiles JSON search + mirror download with resume (HTTP Range), `.part` files, MD5 verification and progress/cancel
+  - Rapid protocol implemented directly: `repos.gz`, per-repo `versions.gz`, `.sdp` package parsing/validation, `pool/<xx>/<md5>.gz`, gzipped bit-array POST to `streamer.cgi`, per-file gzip/MD5/CRC32/size validation, dependency resolution by package name
+  - Engine archive download and extraction to `<spring-root>/engine/<archive-name>` (extraction uses local `7z`/`unzip` when available; downloading itself is native Rust)
+  - Direct URL download, progress bars, cancellation, download queue, automatic UnitSync refresh / engine rescan after completion
+- **Protocol**
+  - Wire format isolated in `crates/protocol`, behind the `LobbyProtocol` trait
+  - Core/UI exchange typed, protocol-neutral `ClientCommand` / `ServerMessage` values; a future protocol can replace `SpringProtocol` without touching the UI
+
+## Workspace layout
+
+| Crate | Purpose |
+|---|---|
+| `crates/protocol` | Self-contained Spring lobby protocol codec (`SpringProtocol`, `LobbyProtocol` trait, messages/commands, battle/client status bitfields, password hashing). No UI/network/unitsync dependencies. |
+| `crates/core` | Network client (threaded TCP + STLS/rustls StartTLS), lobby state machine, chat/PM/battle reducers, IRC color parser, automatic replies. |
+| `crates/unitsync` | UnitSync IPC client + worker, dynamic loading via `libloading`, engine discovery (`engines.rs`). Worker runs as `rustlobby --unitsync-worker`. |
+| `crates/downloader` | Native SpringFiles HTTP and Rapid/SDP/streamer downloader, MD5/CRC validation, archive extraction helper. |
+| `crates/gui` | eframe/egui application (`rustlobby` binary): login, chat, battles, battle room, downloads, UnitSync/engines, protocol console. |
+
+### Protocol swappability
+
+`lobby_protocol::LobbyProtocol` defines:
+
+- `hash_password`
+- `encode(&ClientCommand) -> wire line`
+- `decode(wire line) -> ServerMessage`
+- `default_compat_flags`
+- `name`
+
+`LobbyClient` takes an `Arc<dyn LobbyProtocol>`, and all core state logic and UI
+code only use typed commands/messages. To add another lobby protocol, implement
+`LobbyProtocol` and pass it to `LobbyClient::new`; StartTLS is transport-level
+and can be disabled/replaced via `LobbyClient::set_starttls(None)`.
+
+## Build and run
+
+```bash
+cargo run --release
+```
+
+Linux backends:
+- Normally winit auto-selects **Wayland** when `WAYLAND_DISPLAY` is set (Wayland is the default in a Wayland session) and X11 otherwise.
+- For Xvfb/offscreen testing, force X11 explicitly:
+
+```bash
+RUSTLOBBY_BACKEND=x11 xvfb-run -a target/release/rustlobby
+# or: RUSTLOBBY_BACKEND=x11 cargo run --release
+```
+
+Other environment variables:
+- `RUSTLOBBY_BACKEND=wayland|x11` — force a winit backend.
+- `RUSTLOBBY_UNITSYNC_PATH=/path/to/libunitsync.so` — preload this UnitSync library at startup.
+- `RUSTLOBBY_UNITSYNC_WORKER=/path/to/worker` — override the UnitSync worker command (default: this same executable with `--unitsync-worker`, or a sibling `unitsync-worker` binary if present).
+
+First UnitSync load note: the engine may scan all map archives once and build
+`cache/ArchiveCache*.lua` next to that engine (can take ~1 minute with large map
+collections). Because this happens in the worker process, the lobby stays
+responsive; subsequent loads are fast.
+
+## Tests
+
+```bash
+cargo test --workspace
+```
+
+Manual/integration tools included:
+
+- **Protocol/core/download/unitsync unit tests**: `cargo test --workspace`
+- **Downloader CLI**:
+
+```bash
+# SpringFiles search + download
+cargo run -p lobby-downloader --example downloader_cli -- springfiles map DeltaSiegeDry /tmp/spring
+# Rapid search (supports repo:query)
+cargo run -p lobby-downloader --example downloader_cli -- rapid bar:test /tmp/spring
+# Rapid package download by md5/repo/url
+cargo run -p lobby-downloader --example downloader_cli -- rapid-download <md5> i18n https://repos.springrts.com/i18n /tmp/spring
+```
+
+- **End-to-end against a Python uberserver** (login over STLS, chat, PM, host
+  battle, lock/map update, script tags, start rect, bot, ready, leave):
+
+```bash
+UBERSERVER_ADDR=127.0.0.1:18200 UBERSERVER_USER=admin UBERSERVER_PASS=adminpass \
+  cargo run -p lobby-core --example e2e
+```
+
+Start a disposable copy of `uberserver` (from `/home/tiziano/uberserver` or a
+container) on port 18200 with a fresh sqlite DB and a test admin account (the
+example uses `admin`/`adminpass`; the stock server prompts interactively to
+create the first admin, or you can pre-create one in the DB).
+
+- **UnitSync worker client test** (use a wrapper script that runs
+  `rustlobby --unitsync-worker` if testing the example binary; the GUI binary
+  handles `--unitsync-worker` itself):
+
+```bash
+printf '#!/bin/sh\nexec /abs/path/to/target/debug/rustlobby --unitsync-worker "$@"\n' > /tmp/us-worker.sh
+chmod +x /tmp/us-worker.sh
+RUSTLOBBY_UNITSYNC_WORKER=/tmp/us-worker.sh \
+  cargo run -p lobby-unitsync --example unitsync_cli -- /path/to/libunitsync.so
+```
+
+Killing the worker process during that run prints `Crashed (lobby alive)` and
+then `Loaded` again, proving automatic worker restart/reload.
+
+## Multiple engines
+
+- Engine discovery scans `<spring-root>/engine/*` and `<spring-root>/engine/*/*`
+  for directories containing `spring`/`spring-headless`, and detects versions
+  with `spring-headless --sync-version` (fallback `spring --version`), mirroring
+  SkyLobby.
+- Each engine entry records its own `libunitsync.so`, `spring` and
+  `spring-headless`.
+- The UnitSync tab lists every engine and can switch the worker to that
+  engine's `libunitsync.so` (one UnitSync loaded per worker at a time because
+  UnitSync has global state/cache per engine).
+- The Host Battle dialog lists installed engines; `Use` fills the engine
+  version, `Use + Load UnitSync` also loads that engine's UnitSync for correct
+  map/mod checksums. The Battle Room checks engine/map/game availability against
+  the detected engines and loaded maps/games.
+- Spring root defaults to `~/.spring` on Linux (or snap path if present) and is
+  configurable in the Downloads tab; engine rescan uses that root.
+
+## Windows status
+
+Linux is implemented and tested first. The code already isolates platform
+differences in a few places (`cfg(windows)` for executable names, `unitsync.dll`
+names, default Spring data directory under `Documents\My Games\Spring`, and
+worker spawning), so a Windows port mainly needs:
+- verification against a Windows `unitsync.dll` (same IPC protocol)
+- archive extraction (`7z.exe` availability or a bundled extractor; currently
+  Linux uses `7z`/`unzip` for engine archive extraction only)
+- packaging and runtime testing
+
+## Notes / limitations
+
+- StartTLS certificate verification intentionally accepts self-signed
+  certificates (same behaviour as SkyLobby) because Spring lobby servers
+  commonly use self-signed certs; this encrypts login/session traffic but does
+  not authenticate the server against a CA.
+- Map/mod/engine downloads are direct Rust code. Engine archive extraction is
+  delegated to the system `7z`/`unzip` because no 7z decoder crate was available
+  in the offline crate cache; map/mod/rapid download mechanisms do not invoke
+  any external downloader.
+- Game launching writes a standard Spring start script and starts the engine as
+  a detached process; it relies on the engine being installed and detected.
+  Replays/spectating and in-game sync status automation are future work.

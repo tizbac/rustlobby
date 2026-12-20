@@ -1,0 +1,658 @@
+// Copyright (C) 2026 Tiziano Bacocco
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! UnitSync isolation layer.
+//!
+//! `unitsync.so` is never loaded into the lobby process. Instead the lobby
+//! spawns itself with `--unitsync-worker` (or the program named by
+//! `RUSTLOBBY_UNITSYNC_WORKER`) and speaks newline-delimited JSON over
+//! stdin/stdout. If unitsync crashes, the worker process dies and the lobby
+//! stays alive; the worker is restarted and the last library reloaded.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub mod engines;
+pub mod worker;
+
+pub use engines::{discover_engines, EngineInfo};
+
+/// One map as reported by unitsync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MapEntry {
+    pub name: String,
+    pub checksum: u32,
+    pub archive: String,
+}
+
+/// One game/mod as reported by unitsync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GameEntry {
+    pub name: String,
+    pub short_name: String,
+    pub version: String,
+    pub checksum: u32,
+    pub archive: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MapInfo {
+    pub name: String,
+    pub checksum: u32,
+    pub archive: String,
+    pub description: String,
+    pub author: String,
+    pub width: i32,
+    pub height: i32,
+    pub max_metal: f32,
+    pub tidal_strength: i32,
+    pub min_wind: i32,
+    pub max_wind: i32,
+    pub gravity: i32,
+    pub start_position_count: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GameInfo {
+    pub name: String,
+    pub short_name: String,
+    pub version: String,
+    pub checksum: u32,
+    pub archive: String,
+    pub info: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadedData {
+    pub path: String,
+    pub version: String,
+    pub writable_data_dir: String,
+    pub data_dirs: Vec<String>,
+    pub maps: Vec<MapEntry>,
+    pub games: Vec<GameEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum WorkerOp {
+    Load { path: String },
+    Unload,
+    Ping,
+    ListMaps,
+    ListGames,
+    MapInfo { name: String },
+    GameInfo { name: String },
+    ListSides { game: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerRequest {
+    pub id: u64,
+    #[serde(flatten)]
+    pub op: WorkerOp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerResponse {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default)]
+    pub result: Value,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Events sent from the worker manager thread to the UI.
+#[derive(Debug, Clone)]
+pub enum UnitsyncEvent {
+    Loaded(LoadedData),
+    LoadFailed(String),
+    Maps(Vec<MapEntry>),
+    Games(Vec<GameEntry>),
+    MapInfo(MapInfo),
+    GameInfo(GameInfo),
+    Sides(Vec<String>),
+    Pong,
+    Unloaded,
+    Crashed(String),
+    Error { op: String, message: String },
+}
+
+/// Handle to the out-of-process unitsync worker.
+#[derive(Clone)]
+pub struct UnitsyncClient {
+    tx: Sender<ManagerMsg>,
+    rx: Receiver<UnitsyncEvent>,
+    next_id: Arc<AtomicU64>,
+}
+
+#[derive(Debug)]
+enum ManagerMsg {
+    Request(WorkerOp),
+    Line(String),
+    Exited(String),
+}
+
+struct WorkerProcess {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl WorkerProcess {
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn worker_command() -> Command {
+    if let Ok(path) = std::env::var("RUSTLOBBY_UNITSYNC_WORKER") {
+        if !path.trim().is_empty() {
+            return Command::new(path);
+        }
+    }
+    // Preferred: a companion binary next to the lobby executable.
+    if let Ok(exe) = std::env::current_exe() {
+        let dir = exe.parent().map(PathBuf::from);
+        if let Some(dir) = dir {
+            let mut sibling = dir.join("unitsync-worker");
+            if cfg!(windows) {
+                sibling.set_extension("exe");
+            }
+            if sibling.is_file() {
+                return Command::new(sibling);
+            }
+        }
+        // Always available fallback: re-exec this executable in worker mode.
+        let mut cmd = Command::new(exe);
+        cmd.arg("--unitsync-worker");
+        return cmd;
+    }
+    let mut cmd = Command::new("rustlobby");
+    cmd.arg("--unitsync-worker");
+    cmd
+}
+
+impl UnitsyncClient {
+    pub fn spawn() -> Self {
+        let (tx, rx_msg) = unbounded::<ManagerMsg>();
+        let (evt_tx, evt_rx) = unbounded::<UnitsyncEvent>();
+        let mgr_tx = tx.clone();
+        thread::Builder::new()
+            .name("unitsync-manager".into())
+            .spawn(move || manager_loop(mgr_tx, rx_msg, evt_tx))
+            .expect("spawn unitsync manager thread");
+        Self {
+            tx,
+            rx: evt_rx,
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    pub fn load(&self, path: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::Load {
+            path: path.into(),
+        }));
+    }
+    pub fn unload(&self) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::Unload));
+    }
+    pub fn ping(&self) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::Ping));
+    }
+    pub fn list_maps(&self) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListMaps));
+    }
+    pub fn list_games(&self) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListGames));
+    }
+    pub fn map_info(&self, name: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::MapInfo {
+            name: name.into(),
+        }));
+    }
+    pub fn game_info(&self, name: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::GameInfo {
+            name: name.into(),
+        }));
+    }
+    pub fn list_sides(&self, game: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListSides {
+            game: game.into(),
+        }));
+    }
+
+    pub fn try_recv(&self) -> Result<UnitsyncEvent, crossbeam_channel::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    /// Drain all currently available events.
+    pub fn drain(&self) -> Vec<UnitsyncEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// Helper for tests/CLI callers: returns the next event, blocking up to `timeout`.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<UnitsyncEvent, crossbeam_channel::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+struct ManagerState {
+    worker: Option<WorkerProcess>,
+    pending: HashMap<u64, WorkerOp>,
+    next_id: u64,
+    last_load: Option<String>,
+    loaded_in_worker: bool,
+    restoring: bool,
+    deferred: VecDeque<WorkerOp>,
+    crash_retries: u32,
+    stderr_tail: Arc<std::sync::Mutex<String>>,
+}
+
+fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<UnitsyncEvent>) {
+    let mut st = ManagerState {
+        worker: None,
+        pending: HashMap::new(),
+        next_id: 1,
+        last_load: None,
+        loaded_in_worker: false,
+        restoring: false,
+        deferred: VecDeque::new(),
+        crash_retries: 0,
+        stderr_tail: Arc::new(std::sync::Mutex::new(String::new())),
+    };
+
+    loop {
+        let msg = match rx.recv() {
+            Ok(m) => m,
+            Err(_) => break,
+        };
+        match msg {
+            ManagerMsg::Request(op) => {
+                if st.worker.is_none() {
+                    if let Err(e) = spawn_worker(&tx, &mut st) {
+                        let op_name = op_name(&op).to_string();
+                        let _ = evt.send(UnitsyncEvent::Error {
+                            op: op_name,
+                            message: format!("failed to start unitsync worker: {e}"),
+                        });
+                        continue;
+                    }
+                }
+                // If we have a previously loaded library and need to restore it,
+                // queue requests behind the internal reload.
+                let needs_restore = st.restoring
+                    || (st.last_load.is_some() && !st.loaded_in_worker);
+                if needs_restore {
+                    if matches!(op, WorkerOp::Load { .. }) {
+                        // An explicit load supersedes a pending restore.
+                        st.deferred.clear();
+                        st.restoring = false;
+                        st.last_load = None;
+                        send_op(&mut st, op, &evt);
+                    } else {
+                        st.deferred.push_back(op);
+                        if !st.restoring {
+                            start_restore(&mut st, &evt);
+                        }
+                    }
+                } else {
+                    send_op(&mut st, op, &evt);
+                }
+            }
+            ManagerMsg::Line(line) => {
+                let line = line.trim_end_matches('\r');
+                if line.is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<WorkerResponse>(line) {
+                    Ok(resp) => handle_response(&mut st, resp, &evt, &tx),
+                    Err(e) => {
+                        let _ = evt.send(UnitsyncEvent::Error {
+                            op: "worker".into(),
+                            message: format!("invalid response from unitsync worker: {e}: {line}"),
+                        });
+                    }
+                }
+            }
+            ManagerMsg::Exited(reason) => {
+                if let Some(mut w) = st.worker.take() {
+                    let _ = w.child.wait();
+                }
+                st.loaded_in_worker = false;
+                st.restoring = false;
+                st.pending.clear();
+                let stderr = st
+                    .stderr_tail
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                let detail = if stderr.trim().is_empty() {
+                    reason.clone()
+                } else {
+                    format!("{reason}; worker stderr: {}", stderr.trim())
+                };
+                let _ = evt.send(UnitsyncEvent::Crashed(detail));
+
+                if let Some(path) = st.last_load.clone() {
+                    if st.crash_retries < 1 {
+                        st.crash_retries += 1;
+                        if let Err(e) = spawn_worker(&tx, &mut st) {
+                            let _ = evt.send(UnitsyncEvent::Crashed(format!(
+                                "failed to restart worker after crash: {e}"
+                            )));
+                            continue;
+                        }
+                        // Re-issue the load internally.
+                        let id = st.next_id;
+                        st.next_id += 1;
+                        let op = WorkerOp::Load { path };
+                        st.pending.insert(id, op.clone());
+                        st.restoring = true;
+                        if let Err(e) = write_request(&mut st, id, &op) {
+                            let _ = evt.send(UnitsyncEvent::Crashed(format!(
+                                "failed to reload unitsync after crash: {e}"
+                            )));
+                        }
+                    } else {
+                        let _ = evt.send(UnitsyncEvent::Crashed(
+                            "unitsync crashed again; automatic reload disabled until you reload manually".into(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(mut w) = st.worker.take() {
+        let _ = w.stdin.write_all(b"{\"id\":0,\"op\":\"unload\"}\n");
+        let _ = w.child.kill();
+        let _ = w.child.wait();
+    }
+}
+
+fn spawn_worker(tx: &Sender<ManagerMsg>, st: &mut ManagerState) -> anyhow::Result<()> {
+    let mut cmd = worker_command();
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdin = child.stdin.take().expect("worker stdin piped");
+    let stdout = child.stdout.take().expect("worker stdout piped");
+    let stderr = child.stderr.take().expect("worker stderr piped");
+
+    let line_tx = tx.clone();
+    thread::Builder::new()
+        .name("unitsync-stdout".into())
+        .spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if line_tx.send(ManagerMsg::Line(l)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = line_tx.send(ManagerMsg::Exited(format!(
+                            "unitsync worker stdout error: {e}"
+                        )));
+                        return;
+                    }
+                }
+            }
+            let _ = line_tx.send(ManagerMsg::Exited("unitsync worker exited".into()));
+        })?;
+
+    let stderr_tail = st.stderr_tail.clone();
+    thread::Builder::new()
+        .name("unitsync-stderr".into())
+        .spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut buf) = stderr_tail.lock() {
+                    if buf.len() > 4096 {
+                        let cut = buf.len() - 2048;
+                        buf.drain(..cut);
+                    }
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+            }
+        })?;
+
+    st.worker = Some(WorkerProcess { child, stdin });
+    st.loaded_in_worker = false;
+    st.restoring = false;
+    st.pending.clear();
+    Ok(())
+}
+
+fn start_restore(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>) {
+    let Some(path) = st.last_load.clone() else {
+        return;
+    };
+    let op = WorkerOp::Load { path };
+    let id = st.next_id;
+    st.next_id += 1;
+    st.pending.insert(id, op.clone());
+    st.restoring = true;
+    if let Err(e) = write_request(st, id, &op) {
+        st.restoring = false;
+        let _ = evt.send(UnitsyncEvent::Error {
+            op: "load".into(),
+            message: format!("failed to reload unitsync: {e}"),
+        });
+        fail_deferred(st, evt, "unitsync not loaded");
+    }
+}
+
+fn send_op(st: &mut ManagerState, op: WorkerOp, evt: &Sender<UnitsyncEvent>) {
+    if let WorkerOp::Load { .. } = op {
+        st.last_load = None;
+        st.loaded_in_worker = false;
+        st.crash_retries = 0;
+    }
+    let id = st.next_id;
+    st.next_id += 1;
+    st.pending.insert(id, op.clone());
+    if let Err(e) = write_request(st, id, &op) {
+        st.pending.remove(&id);
+        let _ = evt.send(UnitsyncEvent::Error {
+            op: op_name(&op).to_string(),
+            message: format!("failed to send request to unitsync worker: {e}"),
+        });
+        if matches!(op, WorkerOp::Load { .. }) {
+            fail_deferred(st, evt, "unitsync load failed");
+        }
+    }
+}
+
+fn write_request(st: &mut ManagerState, id: u64, op: &WorkerOp) -> anyhow::Result<()> {
+    let req = WorkerRequest {
+        id,
+        op: op.clone(),
+    };
+    let mut line = serde_json::to_string(&req)?;
+    line.push('\n');
+    let worker = st
+        .worker
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("worker not running"))?;
+    worker.stdin.write_all(line.as_bytes())?;
+    worker.stdin.flush()?;
+    Ok(())
+}
+
+fn fail_deferred(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>, message: &str) {
+    while let Some(op) = st.deferred.pop_front() {
+        let _ = evt.send(UnitsyncEvent::Error {
+            op: op_name(&op).to_string(),
+            message: message.to_string(),
+        });
+    }
+}
+
+fn handle_response(
+    st: &mut ManagerState,
+    resp: WorkerResponse,
+    evt: &Sender<UnitsyncEvent>,
+    tx: &Sender<ManagerMsg>,
+) {
+    let Some(op) = st.pending.remove(&resp.id) else {
+        return;
+    };
+
+    if let WorkerOp::Load { path } = &op {
+        if resp.ok {
+            st.last_load = Some(path.clone());
+            st.loaded_in_worker = true;
+            st.crash_retries = 0;
+            st.restoring = false;
+            match serde_json::from_value::<LoadedData>(resp.result) {
+                Ok(data) => {
+                    let _ = evt.send(UnitsyncEvent::Loaded(data));
+                }
+                Err(e) => {
+                    let _ = evt.send(UnitsyncEvent::LoadFailed(format!(
+                        "invalid load response: {e}"
+                    )));
+                }
+            }
+            // Flush deferred requests now that unitsync is loaded.
+            let deferred: Vec<WorkerOp> = st.deferred.drain(..).collect();
+            for op in deferred {
+                match op {
+                    WorkerOp::Unload => {
+                        st.last_load = None;
+                        send_op(st, op, evt);
+                    }
+                    other => send_op(st, other, evt),
+                }
+            }
+        } else {
+            st.restoring = false;
+            st.last_load = None;
+            st.loaded_in_worker = false;
+            let _ = evt.send(UnitsyncEvent::LoadFailed(
+                resp.error.unwrap_or_else(|| "unitsync load failed".into()),
+            ));
+            fail_deferred(st, evt, "unitsync not loaded");
+        }
+        return;
+    }
+
+    if !resp.ok {
+        let message = resp.error.unwrap_or_else(|| "unitsync call failed".into());
+        let _ = evt.send(UnitsyncEvent::Error {
+            op: op_name(&op).to_string(),
+            message,
+        });
+        return;
+    }
+
+    match op {
+        WorkerOp::Load { .. } => {}
+        WorkerOp::Unload => {
+            st.last_load = None;
+            st.loaded_in_worker = false;
+            let _ = evt.send(UnitsyncEvent::Unloaded);
+        }
+        WorkerOp::Ping => {
+            let _ = evt.send(UnitsyncEvent::Pong);
+        }
+        WorkerOp::ListMaps => match serde_json::from_value::<Vec<MapEntry>>(resp.result) {
+            Ok(maps) => {
+                let _ = evt.send(UnitsyncEvent::Maps(maps));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "list_maps".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+        WorkerOp::ListGames => match serde_json::from_value::<Vec<GameEntry>>(resp.result) {
+            Ok(games) => {
+                let _ = evt.send(UnitsyncEvent::Games(games));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "list_games".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+        WorkerOp::MapInfo { .. } => match serde_json::from_value::<MapInfo>(resp.result) {
+            Ok(info) => {
+                let _ = evt.send(UnitsyncEvent::MapInfo(info));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "map_info".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+        WorkerOp::GameInfo { .. } => match serde_json::from_value::<GameInfo>(resp.result) {
+            Ok(info) => {
+                let _ = evt.send(UnitsyncEvent::GameInfo(info));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "game_info".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+        WorkerOp::ListSides { .. } => match serde_json::from_value::<Vec<String>>(resp.result) {
+            Ok(sides) => {
+                let _ = evt.send(UnitsyncEvent::Sides(sides));
+            }
+            Err(e) => {
+                let _ = evt.send(UnitsyncEvent::Error {
+                    op: "list_sides".into(),
+                    message: format!("invalid response: {e}"),
+                });
+            }
+        },
+    }
+    let _ = tx;
+}
+
+fn op_name(op: &WorkerOp) -> &'static str {
+    match op {
+        WorkerOp::Load { .. } => "load",
+        WorkerOp::Unload => "unload",
+        WorkerOp::Ping => "ping",
+        WorkerOp::ListMaps => "list_maps",
+        WorkerOp::ListGames => "list_games",
+        WorkerOp::MapInfo { .. } => "map_info",
+        WorkerOp::GameInfo { .. } => "game_info",
+        WorkerOp::ListSides { .. } => "list_sides",
+    }
+}

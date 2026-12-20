@@ -1,0 +1,609 @@
+// Copyright (C) 2026 Tiziano Bacocco
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! UnitSync worker process implementation.
+//!
+//! This code runs only in the helper process launched with
+//! `--unitsync-worker`. `libloading::Library` is the only place `unitsync.so`
+//! is mapped into memory.
+
+use std::collections::BTreeMap;
+use std::ffi::{c_char, CStr, CString};
+use std::io::{self, BufRead, Write};
+
+use libloading::Library;
+use serde_json::{json, Value};
+
+use crate::{
+    GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, WorkerOp, WorkerRequest, WorkerResponse,
+};
+
+type InitFn = unsafe extern "C" fn(bool, i32) -> i32;
+type UnInitFn = unsafe extern "C" fn();
+type GetStrFn = unsafe extern "C" fn() -> *const c_char;
+type GetMapCountFn = unsafe extern "C" fn() -> i32;
+type GetMapNameFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetMapChecksumFn = unsafe extern "C" fn(i32) -> u32;
+type GetMapArchiveCountFn = unsafe extern "C" fn(*const c_char) -> i32;
+type GetMapArchiveNameFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetModCountFn = unsafe extern "C" fn() -> i32;
+type GetModInfoCountFn = unsafe extern "C" fn(i32) -> i32;
+type GetInfoKeyFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetInfoTypeFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetInfoValueStrFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetInfoValueIntFn = unsafe extern "C" fn(i32) -> i32;
+type GetInfoValueFloatFn = unsafe extern "C" fn(i32) -> f32;
+type GetInfoValueBoolFn = unsafe extern "C" fn(i32) -> bool;
+type GetModArchiveFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetModChecksumFromNameFn = unsafe extern "C" fn(*const c_char) -> u32;
+type GetModChecksumFn = unsafe extern "C" fn(i32) -> u32;
+type GetDataDirFn = unsafe extern "C" fn() -> *const c_char;
+type GetDataDirByIndexFn = unsafe extern "C" fn(i32) -> *const c_char;
+type GetDataDirCountFn = unsafe extern "C" fn() -> i32;
+type GetNextErrorFn = unsafe extern "C" fn() -> *const c_char;
+type GetModIndexFn = unsafe extern "C" fn(*const c_char) -> i32;
+type AddAllArchivesFn = unsafe extern "C" fn(*const c_char);
+type RemoveAllArchivesFn = unsafe extern "C" fn();
+type GetSideCountFn = unsafe extern "C" fn() -> i32;
+type GetSideNameFn = unsafe extern "C" fn(i32) -> *const c_char;
+
+fn cstr_to_string(p: *const c_char) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+struct UnitSyncLib {
+    lib: Library,
+    initialized: bool,
+    path: String,
+}
+
+impl UnitSyncLib {
+    fn open(path: &str) -> Result<Self, String> {
+        unsafe {
+            let lib = Library::new(path).map_err(|e| format!("cannot load {path}: {e}"))?;
+            let mut s = Self {
+                lib,
+                initialized: false,
+                path: path.to_string(),
+            };
+            // Check the few core symbols before calling Init.
+            s.init_fn()?;
+            s.uninit_fn()?;
+            s.get_version_fn()?;
+            s.get_map_count_fn()?;
+            s.get_mod_count_fn()?;
+
+            let init = s.init_fn()?;
+            let ok = init(false, 0);
+            if ok == 0 {
+                let errors = s.next_errors();
+                return Err(format!(
+                    "unitsync Init returned 0{}",
+                    if errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", errors.join("; "))
+                    }
+                ));
+            }
+            s.initialized = true;
+            Ok(s)
+        }
+    }
+
+    fn get<T>(&self, name: &[u8]) -> Result<T, String>
+    where
+        T: Copy,
+    {
+        unsafe {
+            self.lib
+                .get::<T>(name)
+                .map(|s| *s)
+                .map_err(|e| format!("unitsync missing symbol {}: {e}", String::from_utf8_lossy(&name[..name.len().saturating_sub(1)])))
+        }
+    }
+
+    fn get_optional<T>(&self, name: &[u8]) -> Option<T>
+    where
+        T: Copy,
+    {
+        unsafe { self.lib.get::<T>(name).ok().map(|s| *s) }
+    }
+
+    fn init_fn(&self) -> Result<InitFn, String> {
+        self.get(b"Init\0")
+    }
+    fn uninit_fn(&self) -> Result<UnInitFn, String> {
+        self.get(b"UnInit\0")
+    }
+    fn get_version_fn(&self) -> Result<GetStrFn, String> {
+        self.get(b"GetSpringVersion\0")
+    }
+    fn get_map_count_fn(&self) -> Result<GetMapCountFn, String> {
+        self.get(b"GetMapCount\0")
+    }
+    fn get_mod_count_fn(&self) -> Result<GetModCountFn, String> {
+        self.get(b"GetPrimaryModCount\0")
+    }
+
+    fn next_errors(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(f) = self.get_optional::<GetNextErrorFn>(b"GetNextError\0") {
+            unsafe {
+                loop {
+                    let p = f();
+                    if p.is_null() {
+                        break;
+                    }
+                    out.push(cstr_to_string(p));
+                    if out.len() > 64 {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn version(&self) -> String {
+        let Ok(f) = self.get_version_fn() else {
+            return String::new();
+        };
+        let mut v = cstr_to_string(unsafe { f() });
+        // For old engines like "103" + patchset "0" build "103.0"; modern
+        // engines like "2026.11.10" already include the full version.
+        if !v.contains('.') {
+            if let Some(release) =
+                self.get_optional::<unsafe extern "C" fn() -> bool>(b"IsSpringReleaseVersion\0")
+            {
+                if let Some(patch) = self.get_optional::<GetStrFn>(b"GetSpringVersionPatchset\0") {
+                    if unsafe { release() } {
+                        let p = cstr_to_string(unsafe { patch() });
+                        if !p.is_empty() {
+                            v.push('.');
+                            v.push_str(&p);
+                        }
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    fn maps(&self) -> Result<Vec<MapEntry>, String> {
+        // Computing archive checksums for every map is expensive (it hashes all
+        // map archives). List names only here; MapInfo computes the checksum and
+        // archive name for the selected map on demand.
+        let count_fn = self.get_map_count_fn()?;
+        let name_fn = self.get::<GetMapNameFn>(b"GetMapName\0")?;
+        let count = unsafe { count_fn() };
+        let mut maps = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let name = cstr_to_string(unsafe { name_fn(i) });
+            if name.is_empty() {
+                continue;
+            }
+            maps.push(MapEntry {
+                name,
+                checksum: 0,
+                archive: String::new(),
+            });
+        }
+        maps.sort_by_key(|m| m.name.to_lowercase());
+        Ok(maps)
+    }
+
+    fn info_values(&self, count: i32) -> BTreeMap<String, String> {
+        let mut info = BTreeMap::new();
+        let key_fn = self.get_optional::<GetInfoKeyFn>(b"GetInfoKey\0");
+        let type_fn = self.get_optional::<GetInfoTypeFn>(b"GetInfoType\0");
+        let str_fn = self.get_optional::<GetInfoValueStrFn>(b"GetInfoValueString\0");
+        let int_fn = self.get_optional::<GetInfoValueIntFn>(b"GetInfoValueInteger\0");
+        let float_fn = self.get_optional::<GetInfoValueFloatFn>(b"GetInfoValueFloat\0");
+        let bool_fn = self.get_optional::<GetInfoValueBoolFn>(b"GetInfoValueBool\0");
+        let (Some(key_fn), Some(str_fn)) = (key_fn, str_fn) else {
+            return info;
+        };
+        for i in 0..count.max(0) {
+            let key = cstr_to_string(unsafe { key_fn(i) });
+            if key.is_empty() {
+                continue;
+            }
+            let ty = type_fn
+                .map(|f| cstr_to_string(unsafe { f(i) }).to_ascii_lowercase())
+                .unwrap_or_else(|| "string".into());
+            let value = match ty.as_str() {
+                "integer" | "int" => int_fn
+                    .map(|f| unsafe { f(i) }.to_string())
+                    .unwrap_or_else(|| cstr_to_string(unsafe { str_fn(i) })),
+                "float" => float_fn
+                    .map(|f| unsafe { f(i) }.to_string())
+                    .unwrap_or_else(|| cstr_to_string(unsafe { str_fn(i) })),
+                "bool" | "boolean" => bool_fn
+                    .map(|f| unsafe { f(i) }.to_string())
+                    .unwrap_or_else(|| cstr_to_string(unsafe { str_fn(i) })),
+                _ => cstr_to_string(unsafe { str_fn(i) }),
+            };
+            info.insert(key, value);
+        }
+        info
+    }
+
+    fn games(&self) -> Result<Vec<GameEntry>, String> {
+        let count_fn = self.get_mod_count_fn()?;
+        let info_count_fn = self.get_optional::<GetModInfoCountFn>(b"GetPrimaryModInfoCount\0");
+        let archive_fn = self.get_optional::<GetModArchiveFn>(b"GetPrimaryModArchive\0");
+        let checksum_name_fn =
+            self.get_optional::<GetModChecksumFromNameFn>(b"GetPrimaryModChecksumFromName\0");
+        let checksum_fn = self.get_optional::<GetModChecksumFn>(b"GetPrimaryModChecksum\0");
+        let count = unsafe { count_fn() };
+        let mut games = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let mut info = BTreeMap::new();
+            if let Some(ic) = info_count_fn {
+                let n = unsafe { ic(i) };
+                info = self.info_values(n);
+            }
+            let archive = archive_fn
+                .map(|f| cstr_to_string(unsafe { f(i) }))
+                .unwrap_or_default();
+            let name = info
+                .get("name")
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .or_else(|| info.get("shortName").cloned().filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| archive.clone());
+            let short_name = info
+                .get("shortName")
+                .cloned()
+                .or_else(|| info.get("shortname").cloned())
+                .unwrap_or_default();
+            let version = info
+                .get("version")
+                .cloned()
+                .unwrap_or_default();
+            let description = info
+                .get("description")
+                .cloned()
+                .unwrap_or_default();
+            let _ = (checksum_name_fn, checksum_fn);
+            // Checksum is computed on demand in game_info() to keep initial
+            // loading fast (hashing every game archive is expensive).
+            let checksum = 0u32;
+            if name.is_empty() {
+                continue;
+            }
+            games.push(GameEntry {
+                name,
+                short_name,
+                version,
+                checksum,
+                archive,
+                description,
+            });
+        }
+        games.sort_by_key(|g| g.name.to_lowercase());
+        Ok(games)
+    }
+
+    fn map_info(&self, wanted: &str) -> Result<MapInfo, String> {
+        let count = unsafe { self.get_map_count_fn()?() };
+        let name_fn = self.get::<GetMapNameFn>(b"GetMapName\0")?;
+        let checksum_fn = self.get::<GetMapChecksumFn>(b"GetMapChecksum\0")?;
+        let mut found = None;
+        for i in 0..count {
+            let name = cstr_to_string(unsafe { name_fn(i) });
+            if name == wanted || name.eq_ignore_ascii_case(wanted) {
+                found = Some((i, name));
+                break;
+            }
+        }
+        let Some((index, name)) = found else {
+            return Err(format!("map not found: {wanted}"));
+        };
+        let mut info = MapInfo {
+            name: name.clone(),
+            checksum: unsafe { checksum_fn(index) },
+            ..Default::default()
+        };
+        if let Some(ac) = self.get_optional::<GetMapArchiveCountFn>(b"GetMapArchiveCount\0") {
+            if let Ok(cname) = CString::new(name.as_str()) {
+                if unsafe { ac(cname.as_ptr()) } > 0 {
+                    if let Some(an) = self.get_optional::<GetMapArchiveNameFn>(b"GetMapArchiveName\0") {
+                        info.archive = cstr_to_string(unsafe { an(0) });
+                    }
+                }
+            }
+        }
+        let info_count_fn = self.get_optional::<GetModInfoCountFn>(b"GetMapInfoCount\0");
+        if let Some(ic) = info_count_fn {
+            let n = unsafe { ic(index) };
+            let values = self.info_values(n);
+            info.description = values.get("description").cloned().unwrap_or_default();
+            info.author = values.get("author").cloned().unwrap_or_default();
+            info.width = values.get("width").and_then(|v| v.parse().ok()).unwrap_or(0);
+            info.height = values.get("height").and_then(|v| v.parse().ok()).unwrap_or(0);
+            info.max_metal = values.get("maxMetal").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            info.tidal_strength = values.get("tidalStrength").and_then(|v| v.parse().ok()).unwrap_or(0);
+            info.min_wind = values.get("minWind").and_then(|v| v.parse().ok()).unwrap_or(0);
+            info.max_wind = values.get("maxWind").and_then(|v| v.parse().ok()).unwrap_or(0);
+            info.gravity = values.get("gravity").and_then(|v| v.parse().ok()).unwrap_or(0);
+            info.start_position_count = 0;
+            if let Some(key_fn) = self.get_optional::<GetInfoKeyFn>(b"GetInfoKey\0") {
+                for i in 0..n.max(0) {
+                    if cstr_to_string(unsafe { key_fn(i) }) == "xPos" {
+                        info.start_position_count += 1;
+                    }
+                }
+            }
+        }
+        Ok(info)
+    }
+
+    fn game_info(&self, wanted: &str) -> Result<GameInfo, String> {
+        let count = unsafe { self.get_mod_count_fn()?() };
+        let info_count_fn = self.get_optional::<GetModInfoCountFn>(b"GetPrimaryModInfoCount\0");
+        let archive_fn = self.get_optional::<GetModArchiveFn>(b"GetPrimaryModArchive\0");
+        let checksum_name_fn =
+            self.get_optional::<GetModChecksumFromNameFn>(b"GetPrimaryModChecksumFromName\0");
+        let checksum_fn = self.get_optional::<GetModChecksumFn>(b"GetPrimaryModChecksum\0");
+        for i in 0..count {
+            let info = match info_count_fn {
+                Some(ic) => self.info_values(unsafe { ic(i) }),
+                None => BTreeMap::new(),
+            };
+            let archive = archive_fn
+                .map(|f| cstr_to_string(unsafe { f(i) }))
+                .unwrap_or_default();
+            let name = info
+                .get("name")
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .or_else(|| info.get("shortName").cloned().filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| archive.clone());
+            let short_name = info
+                .get("shortName")
+                .or_else(|| info.get("shortname"))
+                .cloned()
+                .unwrap_or_default();
+            if name == wanted
+                || name.eq_ignore_ascii_case(wanted)
+                || (!short_name.is_empty() && short_name.eq_ignore_ascii_case(wanted))
+                || archive.eq_ignore_ascii_case(wanted)
+            {
+                let mut checksum = 0u32;
+                if let Ok(cname) = CString::new(name.as_str()) {
+                    if let Some(cf) = checksum_name_fn {
+                        checksum = unsafe { cf(cname.as_ptr()) };
+                    }
+                }
+                if checksum == 0 {
+                    if let Some(cf) = checksum_fn {
+                        checksum = unsafe { cf(i) };
+                    }
+                }
+                return Ok(GameInfo {
+                    name,
+                    short_name,
+                    version: info.get("version").cloned().unwrap_or_default(),
+                    checksum,
+                    archive,
+                    info,
+                });
+            }
+        }
+        Err(format!("game not found: {wanted}"))
+    }
+
+    fn sides(&self, game: &str) -> Result<Vec<String>, String> {
+        let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
+        let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
+        let add_all_fn = self.get::<AddAllArchivesFn>(b"AddAllArchives\0")?;
+        let remove_all_fn = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0")?;
+        let count_fn = self.get::<GetSideCountFn>(b"GetSideCount\0")?;
+        let name_fn = self.get::<GetSideNameFn>(b"GetSideName\0")?;
+        let cname = CString::new(game).map_err(|_| "invalid game name".to_string())?;
+        let index = unsafe { index_fn(cname.as_ptr()) };
+        if index < 0 {
+            return Err(format!("game not found: {game}"));
+        }
+        let archive = cstr_to_string(unsafe { archive_fn(index) });
+        if archive.is_empty() {
+            return Err(format!("game has no primary archive: {game}"));
+        }
+        let carchive = CString::new(archive).map_err(|_| "invalid archive name".to_string())?;
+        unsafe {
+            remove_all_fn();
+            add_all_fn(carchive.as_ptr());
+            let mut sides = Vec::new();
+            let count = count_fn();
+            for i in 0..count.max(0) {
+                let s = cstr_to_string(name_fn(i));
+                if !s.is_empty() {
+                    sides.push(s);
+                }
+            }
+            remove_all_fn();
+            Ok(sides)
+        }
+    }
+
+    fn data_dirs(&self) -> (String, Vec<String>) {
+        let writable = self
+            .get_optional::<GetDataDirFn>(b"GetWritableDataDirectory\0")
+            .map(|f| cstr_to_string(unsafe { f() }))
+            .unwrap_or_default();
+        let mut dirs = Vec::new();
+        if let (Some(cf), Some(gf)) = (
+            self.get_optional::<GetDataDirCountFn>(b"GetDataDirectoryCount\0"),
+            self.get_optional::<GetDataDirByIndexFn>(b"GetDataDirectory\0"),
+        ) {
+            let n = unsafe { cf() };
+            for i in 0..n.max(0) {
+                let d = cstr_to_string(unsafe { gf(i) });
+                if !d.is_empty() {
+                    dirs.push(d);
+                }
+            }
+        }
+        (writable, dirs)
+    }
+
+    fn load_data(&self) -> Result<LoadedData, String> {
+        let version = self.version();
+        let (writable_data_dir, data_dirs) = self.data_dirs();
+        let maps = self.maps()?;
+        let games = self.games()?;
+        Ok(LoadedData {
+            path: self.path.clone(),
+            version,
+            writable_data_dir,
+            data_dirs,
+            maps,
+            games,
+        })
+    }
+}
+
+impl Drop for UnitSyncLib {
+    fn drop(&mut self) {
+        if self.initialized {
+            if let Ok(uninit) = self.uninit_fn() {
+                unsafe { uninit() };
+            }
+            self.initialized = false;
+        }
+    }
+}
+
+struct Worker {
+    lib: Option<UnitSyncLib>,
+    #[cfg(unix)]
+    _preloaded: Vec<libloading::os::unix::Library>,
+}
+
+/// Some Spring engines leave `liblzma` symbols undefined in libunitsync.so
+/// (the engine executable normally provides them). Preload liblzma with
+/// RTLD_GLOBAL before dlopen so libunitsync resolves those symbols reliably.
+fn preload_dependencies() -> Vec<libloading::os::unix::Library> {
+    let mut libs = Vec::new();
+    #[cfg(unix)]
+    {
+        use libloading::os::unix::{Library as UnixLibrary, RTLD_GLOBAL, RTLD_LAZY};
+        for name in ["liblzma.so.5", "liblzma.so"] {
+            if let Ok(lib) = unsafe { UnixLibrary::open(Some(name), RTLD_GLOBAL | RTLD_LAZY) } {
+                libs.push(lib);
+                break;
+            }
+        }
+    }
+    libs
+}
+
+impl Worker {
+    fn handle(&mut self, op: WorkerOp) -> Result<Value, String> {
+        match op {
+            WorkerOp::Load { path } => {
+                // Drop old lib (UnInit is called in Drop) before loading the new one.
+                self.lib = None;
+                let lib = UnitSyncLib::open(&path)?;
+                let data = lib.load_data()?;
+                self.lib = Some(lib);
+                Ok(serde_json::to_value(data).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::Unload => {
+                self.lib = None;
+                Ok(Value::Null)
+            }
+            WorkerOp::Ping => Ok(json!({"pong": true})),
+            WorkerOp::ListMaps => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.maps()?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::ListGames => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.games()?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::MapInfo { name } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.map_info(&name)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::GameInfo { name } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.game_info(&name)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::ListSides { game } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.sides(&game)?).map_err(|e| e.to_string())?)
+            }
+        }
+    }
+}
+
+/// Run the worker loop on stdin/stdout. Called from `main` when the process
+/// was started with `--unitsync-worker`.
+pub fn run_worker() -> ! {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    let preloaded = preload_dependencies();
+    let mut worker = Worker {
+        lib: None,
+        #[cfg(unix)]
+        _preloaded: preloaded,
+    };
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<WorkerRequest>(&line) {
+            Ok(req) => {
+                let id = req.id;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    worker.handle(req.op)
+                }));
+                match result {
+                    Ok(Ok(value)) => WorkerResponse {
+                        id,
+                        ok: true,
+                        result: value,
+                        error: None,
+                    },
+                    Ok(Err(e)) => WorkerResponse {
+                        id,
+                        ok: false,
+                        result: Value::Null,
+                        error: Some(e),
+                    },
+                    Err(_) => WorkerResponse {
+                        id,
+                        ok: false,
+                        result: Value::Null,
+                        error: Some("panic in unitsync worker".into()),
+                    },
+                }
+            }
+            Err(e) => WorkerResponse {
+                id: 0,
+                ok: false,
+                result: Value::Null,
+                error: Some(format!("invalid request json: {e}")),
+            },
+        };
+        if let Ok(s) = serde_json::to_string(&response) {
+            let _ = writeln!(out, "{s}");
+            let _ = out.flush();
+        }
+    }
+    // Make sure unitsync is uninitialized cleanly.
+    drop(worker);
+    std::process::exit(0);
+}

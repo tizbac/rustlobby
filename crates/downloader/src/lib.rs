@@ -339,6 +339,107 @@ fn bar_engine_asset_matches(filename: &str) -> bool {
     true
 }
 
+/// GitHub *API* calls are rate-limited per IP, but plain `github.com`
+/// release URLs are not. Engine archives can therefore be addressed
+/// deterministically as
+/// `releases/<tag>/recoil_<tag>_<arch>-<os>.7z` without any API call.
+pub const BAR_RELEASES_LATEST_URL: &str =
+    "https://github.com/beyond-all-reason/spring/releases/latest";
+
+/// Resolve the latest BAR release tag without the rate-limited API by
+/// following the `releases/latest` redirect.
+pub fn bar_latest_tag() -> Option<String> {
+    let client = http_client().ok()?;
+    // Follow the redirect and read the final URL (.../releases/tag/<tag>).
+    let resp = client.get(BAR_RELEASES_LATEST_URL).send().ok()?;
+    let path = resp.url().path().to_string();
+    // rsplit iterates right-to-left: the tag is the first segment.
+    let tag = path.rsplit("/tag/").next()?.trim().to_string();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag)
+    }
+}
+
+/// Deterministic candidate download URLs for a BAR release tag.
+pub fn bar_asset_urls(tag: &str) -> Vec<String> {
+    let t = tag.trim();
+    if t.is_empty() {
+        return Vec::new();
+    }
+    let os = if cfg!(windows) { "windows" } else { "linux" };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    let base = format!(
+        "https://github.com/beyond-all-reason/spring/releases/download/{t}"
+    );
+    vec![
+        format!("{base}/recoil_{t}_{arch}-{os}.7z"),
+        format!("{base}/spring_{t}_{arch}-{os}.7z"),
+        format!("{base}/Recoil_{t}_{arch}-{os}.7z"),
+    ]
+}
+
+/// HEAD-check a candidate URL (follows redirects) without the GitHub API.
+fn bar_url_exists(url: &str) -> bool {
+    let Ok(client) = http_client() else {
+        return false;
+    };
+    client
+        .head(url)
+        .send()
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
+/// Build an engine result for a version (empty = latest) purely from
+/// deterministic URLs; no GitHub API involved, so rate limits cannot break
+/// engine downloads.
+pub fn bar_engine_result(version: &str) -> Option<SpringFilesResult> {
+    let tag = if version.trim().is_empty() {
+        bar_latest_tag()?
+    } else {
+        version.trim().to_string()
+    };
+    let mut candidates = bar_asset_urls(&tag);
+    if !tag.starts_with('v') {
+        candidates.extend(bar_asset_urls(&format!("v{tag}")));
+    }
+    for url in candidates {
+        let filename = url.rsplit('/').next()?.to_string();
+        if !bar_engine_asset_matches(&filename) {
+            continue;
+        }
+        if !bar_url_exists(&url) {
+            continue;
+        }
+        let category = if cfg!(windows) {
+            "engine_windows64"
+        } else {
+            "engine_linux64"
+        }
+        .to_string();
+        return Some(SpringFilesResult {
+            name: format!("Recoil {tag}"),
+            filename,
+            category,
+            md5: String::new(),
+            size: 0,
+            version: tag.clone(),
+            mirrors: vec![url],
+            depends: Vec::new(),
+            springname: tag,
+            sdp: String::new(),
+            timestamp: String::new(),
+        });
+    }
+    None
+}
+
 /// Search engine releases published on the BAR (beyond-all-reason/spring)
 /// GitHub releases, like SkyLobby does. Results use the same shape as
 /// SpringFiles results so the downloader/UI can treat them uniformly.
@@ -354,19 +455,30 @@ pub fn search_bar_engines(query: &str) -> Result<Vec<SpringFilesResult>, String>
     let mut seen = HashSet::new();
     for page in 1..=4 {
         let url = format!("{BAR_SPRING_RELEASES_URL}?per_page=100&page={page}");
-        let resp = client
+        let fallback = |e: String| -> Result<Vec<SpringFilesResult>, String> {
+            if query.trim().is_empty() {
+                if let Some(r) = bar_engine_result("") {
+                    return Ok(vec![r]);
+                }
+            }
+            Err(e)
+        };
+        let resp = match client
             .get(&url)
             .header("Accept", "application/vnd.github+json")
             .send()
-            .map_err(|e| format!("GitHub API request failed: {e}"))?;
+        {
+            Ok(r) => r,
+            Err(e) => return fallback(format!("GitHub API request failed: {e}")),
+        };
         if !resp.status().is_success() {
-            return Err(format!("GitHub API HTTP {}", resp.status()));
+            return fallback(format!("GitHub API HTTP {}", resp.status()));
         }
         let text = resp.text().map_err(|e| e.to_string())?;
-        let value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("invalid GitHub JSON: {e}"))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("invalid GitHub JSON: {e}"))?;
         let Some(releases) = value.as_array() else {
-            return Err("GitHub releases response is not an array".to_string());
+            return fallback("GitHub releases response is not an array".to_string());
         };
         if releases.is_empty() {
             break;
@@ -431,6 +543,11 @@ pub fn search_bar_engines(query: &str) -> Result<Vec<SpringFilesResult>, String>
         }
         if page_len < 100 {
             break;
+        }
+    }
+    if out.is_empty() && query.trim().is_empty() {
+        if let Some(r) = bar_engine_result("") {
+            out.push(r);
         }
     }
     Ok(out)
@@ -1222,6 +1339,16 @@ pub fn inspect_sdp(path: &Path) -> Result<(String, BTreeMap<String, SdpEntry>), 
 mod tests {
     use super::*;
     use flate2::write::GzEncoder;
+
+    #[test]
+    #[ignore]
+    fn bar_engine_result_resolves_without_api() {
+        let r = bar_engine_result("").expect("latest BAR engine result");
+        assert!(r.filename.ends_with(".7z"), "{}", r.filename);
+        assert_eq!(r.mirrors.len(), 1);
+        let pinned = bar_engine_result("2026.07.04").expect("pinned BAR engine result");
+        assert!(pinned.filename.contains("2026.07.04"), "{}", pinned.filename);
+    }
 
     #[test]
     fn cache_path_matches_pr_downloader_layout() {

@@ -14,8 +14,9 @@ use std::time::Duration;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use lobby_core::{spawn_detached, write_script, LaunchSpec, LobbyClient};
 use lobby_downloader::{
-    download_rapid_package, download_springfiles_result, extract_archive, search_bar_engines,
-    search_rapid, search_springfiles, springfiles_dest, RapidPackage, SpringFilesResult,
+    bar_engine_result, download_rapid_package, download_springfiles_result, extract_archive,
+    search_bar_engines, search_rapid, search_springfiles, springfiles_dest, RapidPackage,
+    SpringFilesResult,
 };
 use lobby_protocol::{ClientCommand, LobbyProtocol, SpringProtocol};
 use lobby_unitsync::{discover_engines, UnitsyncClient, WorkerOp};
@@ -229,7 +230,12 @@ fn handle_download(out_tx: Sender<Value>, msg: &Value) {
         "download_engine" => {
             let version = msg.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
             spawn_download(out_tx, id, move |_tx, id, progress| {
-                let mut chosen = pick_engine(&version, &search_bar_engines(&version).unwrap_or_default());
+                // Deterministic release URLs first (no GitHub API rate limits).
+                let mut chosen = bar_engine_result(&version);
+                if chosen.is_none() {
+                    chosen =
+                        pick_engine(&version, &search_bar_engines(&version).unwrap_or_default());
+                }
                 if chosen.is_none() {
                     let cat = if cfg!(windows) { "engine_windows64" } else { "engine_linux64" };
                     let mut sf = search_springfiles(&version, Some(cat)).unwrap_or_default();

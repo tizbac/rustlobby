@@ -8,9 +8,9 @@ use std::sync::Arc;
 use crossbeam_channel::unbounded;
 use egui::{Color32, RichText};
 use lobby_downloader::{
-    download_http_file, download_rapid_package, download_springfiles_result, extract_archive,
-    search_bar_engines, search_rapid, search_springfiles, springfiles_dest, DownloadProgress,
-    RapidPackage, SpringFilesResult,
+    bar_engine_result, download_http_file, download_rapid_package, download_springfiles_result,
+    extract_archive, search_bar_engines, search_rapid, search_springfiles, springfiles_dest,
+    DownloadProgress, RapidPackage, SpringFilesResult,
 };
 
 use crate::app::{
@@ -741,10 +741,15 @@ impl LobbyApp {
         std::thread::spawn(move || {
             let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
                 let mut source = "BAR GitHub";
-                let mut chosen = pick_best_engine_result(
-                    &version,
-                    &search_bar_engines(&version).unwrap_or_default(),
-                );
+                // Prefer deterministic release URLs (no GitHub API, so rate
+                // limits cannot break engine downloads).
+                let mut chosen = bar_engine_result(&version);
+                if chosen.is_none() {
+                    chosen = pick_best_engine_result(
+                        &version,
+                        &search_bar_engines(&version).unwrap_or_default(),
+                    );
+                }
                 if chosen.is_none() {
                     source = "SpringFiles";
                     let cat = if cfg!(windows) {

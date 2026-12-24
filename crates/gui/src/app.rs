@@ -45,10 +45,10 @@ pub enum LocalTab {
     Maps,
     Games,
     Replays,
+    TechTree,
 }
 
 /// State for the local map/game browsers and single-player launcher.
-#[derive(Default)]
 pub struct LocalBrowserUi {
     pub tab: LocalTab,
     pub game: String,
@@ -66,6 +66,38 @@ pub struct LocalBrowserUi {
     pub replays: Vec<lobby_downloader::replays::ReplayInfo>,
     pub replays_scanning: bool,
     pub replay_scan_rx: Option<Receiver<Vec<lobby_downloader::replays::ReplayInfo>>>,
+    /// Pan/zoom state of the tech tree canvas (graph-space offset + scale).
+    pub tech_pan: (f32, f32),
+    pub tech_zoom: f32,
+    pub tech_hover: Option<String>,
+    pub tech_fitted: bool,
+}
+
+impl Default for LocalBrowserUi {
+    fn default() -> Self {
+        Self {
+            tab: LocalTab::Maps,
+            game: String::new(),
+            engine: String::new(),
+            map_selected: None,
+            map_filter: String::new(),
+            map_infos: HashMap::new(),
+            unit_filter: String::new(),
+            unit_selected: None,
+            units: Vec::new(),
+            units_game: String::new(),
+            units_loading: false,
+            unit_progress: None,
+            unit_icons: HashMap::new(),
+            replays: Vec::new(),
+            replays_scanning: false,
+            replay_scan_rx: None,
+            tech_pan: (0.0, 0.0),
+            tech_zoom: 1.0,
+            tech_hover: None,
+            tech_fitted: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1617,6 +1649,11 @@ impl LobbyApp {
                         self.map_layers_requested.remove(&key);
                         self.map_layers_failed.insert(key);
                     }
+                }
+                if op == "unit_browser" {
+                    self.local.units_loading = false;
+                    self.local.unit_progress = None;
+                    self.show_toast(format!("Game data error: {message}"));
                 }
                 if op == "load" {
                     self.usync.loading = false;

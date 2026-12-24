@@ -155,7 +155,7 @@ pub enum WorkerOp {
     ListSidePictures { game: String },
     /// Full unit browser data for a game (definitions, icons, builders),
     /// cached on disk per game checksum.
-    UnitBrowser { game: String, cache_dir: String },
+    UnitBrowser { game: String, archive: String, cache_dir: String },
     RefreshMap { name: String },
     RefreshGame { name: String },
 }
@@ -204,6 +204,8 @@ pub struct UnitInfo {
     pub build_options: Vec<String>,
     /// Units whose build options include this unit.
     pub builders: Vec<String>,
+    /// Morph targets (TA-style mods such as Tech Annihilation).
+    pub morphs: Vec<String>,
     pub weapons: Vec<UnitWeaponInfo>,
     /// PNG bytes (base64) of the unit's build icon, if found.
     pub icon_b64: Option<String>,
@@ -378,9 +380,15 @@ impl UnitsyncClient {
             game: game.into(),
         }));
     }
-    pub fn unit_browser(&self, game: impl Into<String>, cache_dir: impl Into<String>) {
+    pub fn unit_browser(
+        &self,
+        game: impl Into<String>,
+        archive: impl Into<String>,
+        cache_dir: impl Into<String>,
+    ) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::UnitBrowser {
             game: game.into(),
+            archive: archive.into(),
             cache_dir: cache_dir.into(),
         }));
     }

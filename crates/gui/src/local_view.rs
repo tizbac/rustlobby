@@ -12,6 +12,8 @@ use egui::{Color32, RichText};
 use lobby_core::{build_local_script, spawn_detached, write_script, LaunchSpec};
 use lobby_downloader::replays::ReplayInfo;
 
+
+
 use crate::app::{LocalTab, LobbyApp};
 
 const CARD_W: f32 = 210.0;
@@ -63,10 +65,18 @@ impl LobbyApp {
             .join("cache")
             .to_string_lossy()
             .into_owned();
+        let archive = self
+            .usync
+            .games
+            .iter()
+            .find(|g| g.name == self.local.game)
+            .map(|g| g.archive.clone())
+            .unwrap_or_default();
         self.local.units_loading = true;
         self.local.unit_progress = Some((0, 0));
         self.local.units_game = game;
-        self.unitsync.unit_browser(self.local.game.clone(), cache_dir);
+        self.unitsync
+            .unit_browser(self.local.game.clone(), archive, cache_dir);
     }
 
     fn unit_icon_texture(&self, name: &str) -> Option<egui::TextureHandle> {
@@ -154,6 +164,7 @@ impl LobbyApp {
                 (LocalTab::Maps, "Maps"),
                 (LocalTab::Games, "Games"),
                 (LocalTab::Replays, "Replays"),
+                (LocalTab::TechTree, "Tech tree"),
             ] {
                 if ui
                     .add(egui::Button::selectable(self.local.tab == tab, label))
@@ -169,6 +180,7 @@ impl LobbyApp {
             LocalTab::Maps => self.local_maps_tab(ui),
             LocalTab::Games => self.local_games_tab(ui),
             LocalTab::Replays => self.local_replays_tab(ui),
+            LocalTab::TechTree => self.local_tech_tree_tab(ui),
         }
     }
 
@@ -724,4 +736,247 @@ impl LobbyApp {
             });
     }
 
+
+    /// Tech tree canvas: builder/morph graph with pan (drag), zoom (wheel)
+    /// and hover tooltips.
+    fn local_tech_tree_tab(&mut self, ui: &mut egui::Ui) {
+        // The tech tree reuses the unit list loaded for the Games tab.
+        self.request_units();
+        if self.local.units.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Load a game in the Games tab first; the tech tree is built from \
+                     its unit definitions (build options and morphs).",
+                )
+                .weak(),
+            );
+            return;
+        }
+        // ----- graph layout -----
+        let units = self.local.units.clone();
+        let index: std::collections::HashMap<String, usize> = units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.name.clone(), i))
+            .collect();
+        // edges: (from, to, morph?)
+        let mut edges: Vec<(usize, usize, bool)> = Vec::new();
+        for (i, u) in units.iter().enumerate() {
+            for b in &u.build_options {
+                if let Some(&j) = index.get(b) {
+                    edges.push((i, j, false));
+                }
+            }
+            for m in &u.morphs {
+                if let Some(&j) = index.get(m) {
+                    edges.push((i, j, true));
+                }
+            }
+        }
+        // depth: root (no builders/morph-in) = 0; relax until stable.
+        let mut depth = vec![0usize; units.len()];
+        for _ in 0..8 {
+            let mut changed = false;
+            for (a, b, _) in &edges {
+                if depth[*b] < depth[*a] + 1 {
+                    depth[*b] = depth[*a] + 1;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let max_depth = depth.iter().copied().max().unwrap_or(0);
+        let mut cols: Vec<Vec<usize>> = vec![Vec::new(); max_depth + 1];
+        for (i, d) in depth.iter().enumerate() {
+            cols[*d].push(i);
+        }
+        for col in cols.iter_mut() {
+            col.sort_by_key(|&i| units[i].name.clone());
+        }
+        const COL_W: f32 = 170.0;
+        const ROW_H: f32 = 64.0;
+        let mut pos: Vec<(f32, f32)> = vec![(0.0, 0.0); units.len()];
+        for (d, col) in cols.iter().enumerate() {
+            let x = d as f32 * COL_W;
+            let y0 = -(col.len() as f32 * ROW_H) / 2.0;
+            for (k, &i) in col.iter().enumerate() {
+                pos[i] = (x, y0 + k as f32 * ROW_H);
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Tech tree ({} units, {} links)",
+                    units.len(),
+                    edges.len()
+                ))
+                .strong(),
+            );
+            ui.label(RichText::new("drag: pan • wheel: zoom • hover: details").weak());
+            if ui.button("Reset view").clicked() {
+                self.local.tech_pan = (0.0, 0.0);
+                self.local.tech_zoom = 1.0;
+            }
+        });
+        ui.add_space(4.0);
+
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), (ui.available_height() - 8.0).max(200.0)),
+            egui::Sense::drag(),
+        );
+        // Fit the whole tree into view the first time it is shown.
+        if !self.local.tech_fitted {
+            self.local.tech_fitted = true;
+            let gw = max_depth as f32 * COL_W;
+            let rows = cols.iter().map(|c| c.len()).max().unwrap_or(1) as f32;
+            let gh = rows * ROW_H;
+            self.local.tech_zoom = (rect.width() / (gw + 240.0))
+                .min(rect.height() / (gh + 120.0))
+                .clamp(0.25, 1.0);
+            self.local.tech_pan = (gw / 2.0, 0.0);
+        }
+        // pan/zoom input
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            self.local.tech_pan.0 -= d.x / self.local.tech_zoom;
+            self.local.tech_pan.1 -= d.y / self.local.tech_zoom;
+        }
+        let mut zoom_changed = false;
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.01 {
+                let old = self.local.tech_zoom;
+                let new = (old * (1.0 + scroll * 0.0015)).clamp(0.25, 3.0);
+                if (new - old).abs() > 1e-4 {
+                    // keep the graph point under the cursor fixed
+                    if let Some(cursor) = ui.input(|i| i.pointer.latest_pos()) {
+                        let center = rect.center();
+                        let gx = (cursor.x - center.x) / old + self.local.tech_pan.0;
+                        let gy = (cursor.y - center.y) / old + self.local.tech_pan.1;
+                        self.local.tech_pan.0 = gx - (cursor.x - center.x) / new;
+                        self.local.tech_pan.1 = gy - (cursor.y - center.y) / new;
+                    }
+                    self.local.tech_zoom = new;
+                    zoom_changed = true;
+                }
+            }
+        }
+        let _ = zoom_changed;
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            rect,
+            5.0,
+            Color32::from_rgb(12, 16, 24),
+            egui::Stroke::new(1.0, Color32::from_rgb(55, 66, 88)),
+            egui::StrokeKind::Inside,
+        );
+        let to_screen = |p: (f32, f32)| -> egui::Pos2 {
+            egui::pos2(
+                rect.center().x + (p.0 - self.local.tech_pan.0) * self.local.tech_zoom,
+                rect.center().y + (p.1 - self.local.tech_pan.1) * self.local.tech_zoom,
+            )
+        };
+        // edges
+        for (a, b, morph) in &edges {
+            let pa = to_screen(pos[*a]);
+            let pb = to_screen(pos[*b]);
+            if !rect.expand(80.0).contains(pa) && !rect.expand(80.0).contains(pb) {
+                continue;
+            }
+            let color = if *morph {
+                Color32::from_rgb(150, 110, 60)
+            } else {
+                Color32::from_rgb(60, 72, 92)
+            };
+            painter.line_segment([pa, pb], egui::Stroke::new(1.0, color));
+        }
+        // nodes + hover detection
+        let mut hover: Option<usize> = None;
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let node_w = 26.0 * self.local.tech_zoom.max(0.6);
+        for (i, u) in units.iter().enumerate() {
+            let sp = to_screen(pos[i]);
+            if !rect.expand(60.0).contains(sp) {
+                continue;
+            }
+            let box_rect = egui::Rect::from_center_size(sp, egui::vec2(node_w + 40.0, node_w + 14.0));
+            if let Some(icon) = self.local.unit_icons.get(&u.name) {
+                painter.image(
+                    icon.id(),
+                    egui::Rect::from_center_size(
+                        sp + egui::vec2(0.0, -4.0 * self.local.tech_zoom),
+                        egui::vec2(node_w, node_w),
+                    ),
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                painter.rect_filled(box_rect, 3.0, Color32::from_rgb(30, 36, 48));
+            }
+            painter.text(
+                sp + egui::vec2(0.0, node_w * 0.5 + 2.0),
+                egui::Align2::CENTER_TOP,
+                &u.name,
+                egui::FontId::proportional(9.0 * self.local.tech_zoom.max(0.8)),
+                Color32::from_rgb(200, 208, 220),
+            );
+            if let Some(ptr) = pointer {
+                if box_rect.contains(ptr) {
+                    hover = Some(i);
+                }
+            }
+        }
+        self.local.tech_hover = hover.map(|i| units[i].name.clone());
+        // tooltip
+        if let Some(i) = hover {
+            if let Some(ptr) = pointer {
+                let u = &units[i];
+                let built_by: Vec<String> = u
+                    .build_options
+                    .iter()
+                    .filter(|b| index.contains_key(b.as_str()))
+                    .cloned()
+                    .collect();
+                let mut lines = vec![
+                    format!("{} ({})", u.human, u.name),
+                    format!("health {} • dps {}", u.health.round(), u.dps),
+                    format!("cost {}E / {}M", u.build_energy.round(), u.build_metal.round()),
+                ];
+                if !u.builders.is_empty() {
+                    lines.push(format!("built by: {}", u.builders.join(", ")));
+                }
+                if !built_by.is_empty() {
+                    lines.push(format!("builds: {}", built_by.join(", ")));
+                }
+                if !u.morphs.is_empty() {
+                    lines.push(format!("morphs into: {}", u.morphs.join(", ")));
+                }
+                let mut tpos = ptr + egui::vec2(14.0, 14.0);
+                tpos.x = tpos.x.min(rect.min.x + rect.width() - 250.0);
+                tpos.y = tpos.y.min(rect.min.y + rect.height() - 8.0);
+                #[allow(deprecated)]
+                let tooltip_id = egui::Id::new("tech_tooltip");
+                egui::Area::new(tooltip_id)
+                    .order(egui::Order::Tooltip)
+                    .movable(false)
+                    .current_pos(tpos)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_width(230.0);
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(24, 29, 39))
+                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(70, 82, 104)))
+                            .corner_radius(5.0)
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                for l in &lines {
+                                    ui.label(RichText::new(l).size(11.0));
+                                }
+                            });
+                    });
+            }
+        }
+    }
 }

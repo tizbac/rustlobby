@@ -300,6 +300,39 @@ impl LuaVal {
     }
 }
 
+/// Parse a TA-style morph definition file
+/// (`local morphDefs = { unit = { into = 'target', ... }, ... }`).
+/// Returns unit -> morph targets.
+pub fn parse_morph_defs(src: &str) -> Option<Vec<(String, Vec<String>)>> {
+    let idx = src.find("morphDefs")?;
+    let eq = src[idx..].find('=')? + idx;
+    let open = src[eq..].find('{')? + eq;
+    let mut p = P { b: src.as_bytes(), i: open };
+    let val = p.table()?;
+    let LuaVal::Table(entries) = val else {
+        return Some(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (k, v) in entries {
+        let LuaKey::Name(unit) = k else { continue };
+        let targets = match v {
+            LuaVal::Table(inner) => inner
+                .iter()
+                .filter_map(|(ik, iv)| match ik {
+                    LuaKey::Name(n) if n == "into" => iv.as_str().map(|t| t.to_string()),
+                    _ => None,
+                })
+                .collect(),
+            LuaVal::Str(t) => vec![t.clone()],
+            _ => Vec::new(),
+        };
+        if !targets.is_empty() {
+            out.push((unit.clone(), targets));
+        }
+    }
+    Some(out)
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UnitWeapon {
     pub name: String,
@@ -321,6 +354,8 @@ pub struct UnitRaw {
     pub footprintx: u32,
     pub footprintz: u32,
     pub build_options: Vec<String>,
+    /// Morph targets (TA-style mods such as Tech Annihilation).
+    pub morphs: Vec<String>,
     pub weapons: Vec<UnitWeapon>,
 }
 
@@ -406,6 +441,28 @@ pub fn extract_unit(name: &str, v: &LuaVal) -> Option<UnitRaw> {
         footprintx: def.get("footprintx").and_then(|f| f.as_f64()).unwrap_or(1.0) as u32,
         footprintz: def.get("footprintz").and_then(|f| f.as_f64()).unwrap_or(1.0) as u32,
         build_options: def.get("buildoptions").map(|b| b.as_str_list()).unwrap_or_default(),
+        morphs: def
+            .get("morphs")
+            .or_else(|| def.get("morph"))
+            .map(|m| match m {
+                LuaVal::Table(entries) => entries
+                    .iter()
+                    .filter_map(|(_, v)| match v {
+                        LuaVal::Str(t) => Some(t.clone()),
+                        LuaVal::Table(inner) => inner
+                            .iter()
+                            .find(|(k, _)| {
+                                matches!(k, LuaKey::Name(n)
+                                    if n == "into" || n == "name" || n == "unit" || n == "target")
+                            })
+                            .and_then(|(_, nv)| nv.as_str().map(|t| t.to_string())),
+                        _ => None,
+                    })
+                    .collect(),
+                LuaVal::Str(t) => vec![t.clone()],
+                _ => Vec::new(),
+            })
+            .unwrap_or_default(),
         weapons,
     })
 }

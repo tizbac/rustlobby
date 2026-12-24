@@ -350,6 +350,27 @@ impl LobbyApp {
                 self.start_engine_download(String::new(), true);
                 Ok(serde_json::json!({"ok": true}))
             }
+            "set_local" => {
+                if let Some(t) = s("tab") {
+                    self.local.tab = match t.as_str() {
+                        "games" | "units" => crate::app::LocalTab::Games,
+                    "tech" | "tech_tree" => crate::app::LocalTab::TechTree,
+                        "replays" => crate::app::LocalTab::Replays,
+                        _ => crate::app::LocalTab::Maps,
+                    };
+                }
+                if let Some(g) = s("game") {
+                    self.local.game = g;
+                    self.local.unit_selected = None;
+                }
+                if let Some(m) = s("map") {
+                    self.local.map_selected = Some(m);
+                }
+                if let Some(e) = s("engine") {
+                    self.local.engine = e;
+                }
+                Ok(serde_json::json!({"ok": true}))
+            }
             "download_engine" => {
                 let version = s("version").unwrap_or_default();
                 self.start_engine_download(version, false);

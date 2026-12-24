@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr, CString};
-use std::io::{self, BufRead, Cursor, Write};
+use std::io::{self, BufRead, Cursor, Read, Write};
 
 use base64::Engine as _;
 use libloading::Library;
@@ -38,9 +38,6 @@ type GetInfoValueFloatFn = unsafe extern "C" fn(i32) -> f32;
 type GetInfoValueBoolFn = unsafe extern "C" fn(i32) -> bool;
 type GetModArchiveFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetModChecksumFromNameFn = unsafe extern "C" fn(*const c_char) -> u32;
-type ProcessUnitsFn = unsafe extern "C" fn() -> i32;
-type GetUnitCountFn = unsafe extern "C" fn() -> i32;
-type GetUnitNameFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetModChecksumFn = unsafe extern "C" fn(i32) -> u32;
 type GetDataDirFn = unsafe extern "C" fn() -> *const c_char;
 type GetDataDirByIndexFn = unsafe extern "C" fn(i32) -> *const c_char;
@@ -559,10 +556,10 @@ impl UnitSyncLib {
     fn sides(&self, game: &str) -> Result<Vec<String>, String> {
         let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
         let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
-        let add_all_fn = self.get::<AddAllArchivesFn>(b"AddAllArchives\0")?;
-        let remove_all_fn = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0")?;
         let count_fn = self.get::<GetSideCountFn>(b"GetSideCount\0")?;
         let name_fn = self.get::<GetSideNameFn>(b"GetSideName\0")?;
+        let add_all_fn = self.get::<AddAllArchivesFn>(b"AddAllArchives\0")?;
+        let remove_all_fn = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0")?;
         let cname = CString::new(game).map_err(|_| "invalid game name".to_string())?;
         let index = unsafe { index_fn(cname.as_ptr()) };
         if index < 0 {
@@ -679,108 +676,45 @@ impl UnitSyncLib {
         (writable, dirs)
     }
 
-    /// Mount a game's primary archive(s) into the unitsync VFS. The VFS also
-    /// understands Rapid/SDP packages (`packages/*.sdp` + `pool/`), so games
-    /// installed through our downloader work the same way.
-    fn mount_game(&self, game: &str) -> Result<(), String> {
-        let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
-        let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
-        let add_all_fn = self.get::<AddAllArchivesFn>(b"AddAllArchives\0")?;
-        let remove_all_fn = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0")?;
-        let cname = CString::new(game).map_err(|_| "invalid game name".to_string())?;
-        let index = unsafe { index_fn(cname.as_ptr()) };
-        if index < 0 {
-            return Err(format!("game not found: {game}"));
-        }
-        let archive = cstr_to_string(unsafe { archive_fn(index) });
-        if archive.is_empty() {
-            return Err(format!("game has no primary archive: {game}"));
-        }
-        let carchive = CString::new(archive).map_err(|_| "invalid archive name".to_string())?;
-        unsafe {
-            remove_all_fn();
-            add_all_fn(carchive.as_ptr());
-        }
-        Ok(())
-    }
-
-    fn unmount_all(&self) {
-        if let Ok(remove_all_fn) = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0") {
-            unsafe { remove_all_fn() };
-        }
-    }
-
-    /// Read a file through the unitsync VFS (archives, SDP pools, dirs).
-    fn vfs_read(&self, path: &str) -> Option<Vec<u8>> {
-        let open_fn = self.get_optional::<OpenFileVfsFn>(b"OpenFileVFS\0")?;
-        let close_fn = self.get_optional::<CloseFileVfsFn>(b"CloseFileVFS\0")?;
-        let read_fn = self.get_optional::<ReadFileVfsFn>(b"ReadFileVFS\0")?;
-        let size_fn = self.get_optional::<FileSizeVfsFn>(b"FileSizeVFS\0")?;
-        let cpath = CString::new(path).ok()?;
-        unsafe {
-            let handle = open_fn(cpath.as_ptr());
-            if handle <= 0 {
-                return None;
-            }
-            let size = size_fn(handle);
-            if size <= 0 {
-                close_fn(handle);
-                return None;
-            }
-            let mut buf = vec![0u8; size as usize];
-            let read = read_fn(handle, buf.as_mut_ptr(), size);
-            close_fn(handle);
-            if read <= 0 {
-                return None;
-            }
-            buf.truncate(read as usize);
-            Some(buf)
-        }
-    }
-
-    /// Build icon for a unit as PNG bytes (base64), decoding DDS/TGA/PNG.
-    fn unit_icon_b64(&self, name: &str) -> Option<String> {
-        let lower = name.to_lowercase();
-        let upper = name.to_uppercase();
-        let candidates = [
-            format!("unitpics/{lower}.dds"),
-            format!("unitpics/{upper}.DDS"),
-            format!("unitpics/{name}.dds"),
-            format!("unitpics/{lower}.tga"),
-            format!("unitpics/{lower}.png"),
-            format!("icons/{lower}.tga"),
-        ];
-        for path in candidates {
-            let Some(bytes) = self.vfs_read(&path) else {
-                continue;
-            };
-            let Ok(img) = image::load_from_memory(&bytes) else {
-                continue;
-            };
-            let rgba = img.to_rgba8();
-            let mut png = Vec::new();
-            image::DynamicImage::ImageRgba8(rgba)
-                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-                .ok()?;
-            return Some(base64::engine::general_purpose::STANDARD.encode(png));
-        }
-        None
-    }
-
-    /// Full unit-browser data for a game: parsed Lua unit definitions, icons
-    /// and the inverse build-option map ("who builds what"). Results are cached
-    /// on disk per game checksum so re-opening is instant.
     fn unit_browser(
         &self,
         game: &str,
+        archive: &str,
         cache_dir: &str,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<Vec<UnitInfo>, String> {
+        // Resolve the mod: display name first, then the archive file name
+        // (unitsync's GetPrimaryModIndex matches its versioned name).
+        let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
+        let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
+        let cgame = CString::new(game).map_err(|_| "invalid game name".to_string())?;
+        let mut index = unsafe { index_fn(cgame.as_ptr()) };
+        let mut resolved = game.to_string();
+        if index < 0 && !archive.is_empty() {
+            let carchive = CString::new(archive).map_err(|_| "invalid archive".to_string())?;
+            index = unsafe { index_fn(carchive.as_ptr()) };
+            if index >= 0 {
+                resolved = archive.to_string();
+            }
+        }
+        if index < 0 {
+            return Err(format!("game not found: {game}"));
+        }
+        let archive_path = cstr_to_string(unsafe { archive_fn(index) });
+        if archive_path.is_empty() {
+            return Err(format!("game has no primary archive: {game}"));
+        }
+        // Cache key from the mod index checksum (stable across name/archive
+        // spellings), falling back to the checksum-by-name lookup.
         let checksum = self
-            .get_optional::<GetModChecksumFromNameFn>(b"GetPrimaryModChecksumFromName\0")
-            .map(|f| {
-                let c = CString::new(game).unwrap_or_default();
-                unsafe { f(c.as_ptr()) }
+            .get_optional::<GetModChecksumFn>(b"GetModChecksum\0")
+            .map(|f| unsafe { f(index) })
+            .or_else(|| {
+                self.get_optional::<GetModChecksumFromNameFn>(b"GetPrimaryModChecksumFromName\0")
+                    .map(|f| {
+                        let c = CString::new(resolved.as_str()).unwrap_or_default();
+                        unsafe { f(c.as_ptr()) }
+                    })
             })
             .unwrap_or(0);
         let cache_path = if cache_dir.trim().is_empty() {
@@ -801,37 +735,120 @@ impl UnitSyncLib {
                 }
             }
         }
-        self.mount_game(game)?;
-        let process_fn = self.get::<ProcessUnitsFn>(b"ProcessUnits\0")?;
-        let count_fn = self.get::<GetUnitCountFn>(b"GetUnitCount\0")?;
-        let name_fn = self.get::<GetUnitNameFn>(b"GetUnitName\0")?;
-        unsafe {
-            while process_fn() > 0 {}
+
+        // Enumerate unit definitions directly from the game archive: modern
+        // Spring mods ship `units/<name>.lua`, and unitsync's ProcessUnits()
+        // yields nothing for mods whose defs.lua root is not a plain table.
+        // unitsync returns the archive path relative to its data directories;
+        // resolve it so the zip can be opened directly.
+        let mut archive_full = std::path::PathBuf::from(&archive_path);
+        if !archive_full.is_absolute() {
+            if let (Some(nf), Some(df)) = (
+                self.get_optional::<GetDataDirCountFn>(b"GetDataDirectoryCount\0"),
+                self.get_optional::<GetDataDirByIndexFn>(b"GetDataDirectory\0"),
+            ) {
+                let n = unsafe { nf() };
+                for i in 0..n.max(0) {
+                    let dir = cstr_to_string(unsafe { df(i) });
+                    for cand in [
+                        std::path::Path::new(&dir).join("games").join(&archive_path),
+                        std::path::Path::new(&dir).join(&archive_path),
+                    ] {
+                        if cand.is_file() {
+                            archive_full = cand;
+                            break;
+                        }
+                    }
+                    if archive_full.is_absolute() {
+                        break;
+                    }
+                }
+            }
         }
-        let count = unsafe { count_fn() }.max(0) as usize;
-        let mut raws: Vec<(unitdefs::UnitRaw, Option<String>)> = Vec::with_capacity(count);
-        for i in 0..count {
-            let uname = cstr_to_string(unsafe { name_fn(i as i32) });
-            progress(raws.len() + 1, count);
-            if uname.is_empty() {
+        let file = std::fs::File::open(&archive_full)
+            .map_err(|e| format!("open archive {}: {e}", archive_full.display()))?;
+        let mut zip = zip::ZipArchive::new(file)
+            .map_err(|e| format!("archive {}: {e}", archive_path))?;
+        let mut names: Vec<(String, String)> = Vec::new();
+        for i in 0..zip.len() {
+            let n = match zip.by_index(i) {
+                Ok(f) => f.name().to_string(),
+                Err(_) => continue,
+            };
+            let Some(rest) = n.strip_prefix("units/") else {
+                continue;
+            };
+            let Some(stripped) = rest.strip_suffix(".lua") else {
+                continue;
+            };
+            if stripped.contains('/') || stripped.contains('\\') || stripped.is_empty() {
                 continue;
             }
-            let Some(src) = self.vfs_read(&format!("units/{uname}.lua")) else {
-                continue;
+            names.push((stripped.to_string(), n));
+        }
+        names.sort();
+        // Lowercase index for case-insensitive icon lookup.
+        let mut lower_index: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for i in 0..zip.len() {
+            let n = match zip.by_index(i) {
+                Ok(f) => f.name().to_string(),
+                Err(_) => continue,
             };
-            let Ok(text) = String::from_utf8(src) else {
-                continue;
+            lower_index.insert(n.to_lowercase(), n);
+        }
+        let mut raws: Vec<(unitdefs::UnitRaw, Option<String>)> =
+            Vec::with_capacity(names.len());
+        for (idx, (unit, entry)) in names.iter().enumerate() {
+            progress(idx + 1, names.len());
+            let text = {
+                let mut zf = match zip.by_name(entry) {
+                    Ok(f) => f,
+                    Err(_) => continue,
+                };
+                let mut t = String::new();
+                if zf.read_to_string(&mut t).is_err() {
+                    continue;
+                }
+                t
             };
+            let lower = unit.to_lowercase();
+            let icon = ["unitpics/{l}.dds", "unitpics/{l}.tga", "unitpics/{l}.png", "unitpics/{u}.DDS"]
+                .iter()
+                .find_map(|tpl| {
+                    let path = tpl
+                        .replace("{l}", &lower)
+                        .replace("{u}", unit.as_str());
+                    let key = lower_index.get(&path.to_lowercase())?;
+                    let mut f = zip.by_name(key).ok()?;
+                    let mut bytes = Vec::new();
+                    f.read_to_end(&mut bytes).ok()?;
+                    let img = image::load_from_memory(&bytes).ok()?;
+                    let rgba = img.to_rgba8();
+                    let mut png = Vec::new();
+                    image::DynamicImage::ImageRgba8(rgba)
+                        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                        .ok()?;
+                    Some(base64::engine::general_purpose::STANDARD.encode(png))
+                });
             let Some(lua) = unitdefs::parse_unit_lua(&text) else {
                 continue;
             };
-            let Some(raw) = unitdefs::extract_unit(&uname, &lua) else {
+            let Some(raw) = unitdefs::extract_unit(unit, &lua) else {
                 continue;
             };
-            let icon = self.unit_icon_b64(&uname);
             raws.push((raw, icon));
         }
-        self.unmount_all();
+        if let Some(cp) = cache_path.as_ref() {
+            if let Ok(text) = std::fs::read_to_string(cp) {
+                if let Ok(units) = serde_json::from_str::<Vec<UnitInfo>>(&text) {
+                    if !units.is_empty() {
+                        progress(1, 1);
+                        return Ok(units);
+                    }
+                }
+            }
+        }
         // Inverse build options: unit -> who can build it.
         let mut builders: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (raw, _) in &raws {
@@ -840,6 +857,40 @@ impl UnitSyncLib {
                     .entry(opt.clone())
                     .or_default()
                     .push(raw.name.clone());
+            }
+        }
+        // TA-style mods (Tech Annihilation) define morphs in
+        // `luarules/configs/morph_defs*.lua` instead of the unit definitions.
+        let morph_files: Vec<String> = (0..zip.len())
+            .filter_map(|i| {
+                let n = zip.by_index(i).ok()?.name().to_string();
+                let lower = n.to_lowercase();
+                if lower.starts_with("luarules/configs/") && lower.contains("morph") && lower.ends_with(".lua") {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for mf in &morph_files {
+            let mut zf = match zip.by_name(mf) {
+                Ok(f) => f,
+                Err(_) => continue,
+            };
+            let mut text = String::new();
+            if zf.read_to_string(&mut text).is_err() {
+                continue;
+            }
+            for (unit, targets) in unitdefs::parse_morph_defs(&text).unwrap_or_default() {
+                for (raw, _) in raws.iter_mut() {
+                    if raw.name == unit {
+                        for t in &targets {
+                            if !raw.morphs.contains(t) {
+                                raw.morphs.push(t.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
         let units: Vec<UnitInfo> = raws
@@ -862,6 +913,7 @@ impl UnitSyncLib {
                     footprintx: raw.footprintx,
                     footprintz: raw.footprintz,
                     build_options: raw.build_options,
+                    morphs: raw.morphs.clone(),
                     builders: bs,
                     weapons: raw
                         .weapons
@@ -983,10 +1035,10 @@ impl Worker {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.game_info(&name)?).map_err(|e| e.to_string())?)
             }
-            WorkerOp::UnitBrowser { game, cache_dir } => {
+            WorkerOp::UnitBrowser { game, archive, cache_dir } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 let g = game.clone();
-                let units = lib.unit_browser(&game, &cache_dir, |done, total| {
+                let units = lib.unit_browser(&game, &archive, &cache_dir, |done, total| {
                     let _ = writeln!(
                         out,
                         "{}",
@@ -1135,3 +1187,5 @@ pub fn run_worker() -> ! {
     drop(worker);
     std::process::exit(0);
 }
+
+

@@ -1304,12 +1304,53 @@ impl LobbyApp {
                     // Stale response from an earlier engine switch.
                     return;
                 }
+                // A worker restart can drop in-flight preview responses;
+                // re-request anything that never arrived.
+                let stale: Vec<String> = self
+                    .map_preview_requested
+                    .iter()
+                    .filter(|k| !self.map_previews.contains_key(*k))
+                    .cloned()
+                    .collect();
+                let maps: Vec<String> = self
+                    .usync
+                    .maps
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect();
+                for key in stale {
+                    self.map_preview_requested.remove(&key);
+                    self.map_preview_pending.retain(|k| *k != key);
+                    if let Some(name) = maps.iter().find(|m| map_key(m) == key) {
+                        self.request_map_preview(name);
+                    }
+                }
+                // Maps whose preview was requested (or skipped) while the
+                // worker was still loading: request them now.
+                for name in &maps {
+                    let key = map_key(name);
+                    if self.map_previews.contains_key(&key)
+                        || self.map_preview_failed.contains(&key)
+                        || self.map_preview_requested.contains(&key)
+                    {
+                        continue;
+                    }
+                    if map_cache_png("minimap", &key).is_some() {
+                        continue;
+                    }
+                    self.request_map_preview(name);
+                }
                 self.last_good_unitsync_path = Some(data.path.clone());
                 self.usync.loaded = true;
                 self.usync.loading = false;
                 self.usync.version = data.version.clone();
                 self.usync.data_dir = data.writable_data_dir.clone();
-                self.usync.maps = data.maps;
+                let mut seen = std::collections::HashSet::new();
+                self.usync.maps = data
+                    .maps
+                    .into_iter()
+                    .filter(|m| seen.insert(m.name.to_lowercase()))
+                    .collect();
                 self.usync.games = data.games;
                 self.usync.status = format!(
                     "Loaded Spring {} — {} maps, {} games",
@@ -1344,7 +1385,11 @@ impl LobbyApp {
                 self.show_toast(format!("Failed to load game data: {e}"));
             }
             UnitsyncEvent::Maps(maps) => {
-                self.usync.maps = maps;
+                let mut seen = std::collections::HashSet::new();
+                self.usync.maps = maps
+                    .into_iter()
+                    .filter(|m| seen.insert(m.name.to_lowercase()))
+                    .collect();
                 self.usync.status = format!("Loaded {} maps", self.usync.maps.len());
             }
             UnitsyncEvent::Games(games) => {
@@ -1407,6 +1452,14 @@ impl LobbyApp {
                 let key = map_key(&preview.name);
                 self.map_preview_requested.remove(&key);
                 self.map_preview_pending.retain(|k| k != &key);
+                if !preview.error.is_empty() {
+                    // Map has no usable minimap: mark it so lists stop
+                    // re-querying UnitSync for it.
+                    self.map_preview_failed.insert(key);
+                    self.state
+                        .log_console(format!("map preview unavailable: {}", preview.error));
+                    return;
+                }
                 match decode_map_preview(&preview) {
                     Ok(image) => {
                         let png = color_image_to_png(&image);
@@ -1639,11 +1692,11 @@ impl LobbyApp {
                     self.local.model_error = Some("invalid model bytes".into());
                     return;
                 };
-                let parsed = if ext == "dae" {
-                    lobby_unitsync::model3do::parse_dae(&raw)
-                } else {
-                    lobby_unitsync::model3do::parse_3do(&raw)
-                        .map(|p| lobby_unitsync::model3do::pieces_to_mesh(&p))
+                let parsed = match ext.as_str() {
+                    "dae" => lobby_unitsync::model3do::parse_dae(&raw),
+                    "s3o" => lobby_unitsync::model3do::parse_s3o(&raw),
+                    _ => lobby_unitsync::model3do::parse_3do(&raw)
+                        .map(|p| lobby_unitsync::model3do::pieces_to_mesh(&p)),
                 };
                 match parsed {
                     Ok(mesh) => {
@@ -1706,7 +1759,17 @@ impl LobbyApp {
                         continue;
                     }
                     seen.insert(name.clone());
-                    let rgba = img.to_rgba8();
+                    let mut rgba = img.to_rgba8();
+                    // Many TA-style .dds exports ship an empty alpha channel;
+                    // treat them as opaque so unit textures stay visible.
+                    let amean =
+                        rgba.pixels().map(|p| p[3] as u32).sum::<u32>()
+                            / rgba.pixels().count().max(1) as u32;
+                    if amean < 8 {
+                        for p in rgba.pixels_mut() {
+                            p[3] = 255;
+                        }
+                    }
                     images.push((
                         name.clone(),
                         egui::ColorImage::from_rgba_unmultiplied(
@@ -2808,6 +2871,47 @@ pub fn clear_map_cache(key: &str) {
     let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
     let _ = std::fs::remove_file(dir.join(format!("{key}.minimap.png")));
     let _ = std::fs::remove_file(dir.join(format!("{key}.metal.png")));
+}
+
+/// Load a map preview from the on-disk cache; true when it was loaded.
+pub fn load_map_preview_cached(
+    app: &mut LobbyApp,
+    ctx: &egui::Context,
+    name: &str,
+) -> bool {
+    let key = map_key(name);
+    if app.map_previews.contains_key(&key) {
+        return true;
+    }
+    let Some(bytes) = map_cache_png("minimap", &key) else {
+        return false;
+    };
+    let Ok(img) = image::load_from_memory(&bytes) else {
+        return false;
+    };
+    let rgba = img.to_rgba8();
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    );
+    let texture = ctx.load_texture(
+        format!("map_preview_{key}"),
+        color,
+        egui::TextureOptions::LINEAR,
+    );
+    let cached_info = app.local.map_infos.get(&key).cloned().or_else(|| map_cache_info(&key));
+    let aspect = cached_info
+        .map(|i| {
+            if i.width > 0 && i.height > 0 {
+                i.width as f32 / i.height as f32
+            } else {
+                1.0
+            }
+        })
+        .unwrap_or(1.0);
+    app.map_previews
+        .insert(key, MapPreviewTex { texture, aspect });
+    true
 }
 
 /// Encode an egui ColorImage as PNG bytes (for the map cache).

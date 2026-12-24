@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""E2E: install Tech Annihilation and verify a 3D unit model displays."""
+"""E2E: pick a Tech Annihilation install (SDP-based), load its unit list and
+verify a 3D unit model loads and displays."""
 import socket, json, time, sys
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18356
@@ -15,47 +16,40 @@ def cmd(d):
 
 cmd({"cmd": "tab", "tab": "local"})
 cmd({"cmd": "set_local", "tab": "games"})
-game_names = ["Tech Annihilation", "techa", "TA"]
-downloaded = False
-for name in game_names:
-    r = cmd({"cmd": "download_game", "game": name})
-    print("download_game", name, r)
-    if r.get("ok"):
-        downloaded = True
-        break
-if not downloaded:
-    print("E2E TECHA 3D: FAIL (could not start download)")
+time.sleep(1)
+games = cmd({"cmd": "state"})["state"].get("local_games") or []
+ta = [g for g in games if g.startswith("Tech Annihilation")]
+if not ta:
+    print("E2E TECHA 3D: FAIL (no Tech Annihilation install found)")
     sys.exit(1)
-# wait for the game to show up in the unitsync list
-deadline = time.time() + 900
-game_entry = None
-while time.time() < deadline:
-    st = cmd({"cmd": "state"})["state"]
-    # games aren't in state; wait until units load after selecting
-    time.sleep(5)
-    break
-# select by trying names until units load
+print("TA installs:", len(ta), "trying:", ta[0])
+
 selected = None
-for name in game_names:
-    r = cmd({"cmd": "set_local", "game": name})
-    deadline = time.time() + 120
+for name in [ta[0]] + ta[1:3]:
+    cmd({"cmd": "set_local", "game": name})
+    deadline = time.time() + 180
     while time.time() < deadline:
         st = cmd({"cmd": "state"})["state"]
-        units = st.get("local_units") or []
-        if units:
+        if st.get("local_units"):
             selected = name
+            break
+        if st.get("local_error"):
             break
         time.sleep(3)
     if selected:
         break
+
 if not selected:
     print("E2E TECHA 3D: FAIL (units never loaded)")
     sys.exit(1)
 print("units loaded for", selected)
-unit = cmd({"cmd": "state"})["state"]["local_units"][0]
+
+units = cmd({"cmd": "state"})["state"]["local_units"]
+unit = units[0]
 cmd({"cmd": "set_local", "unit": unit})
-deadline = time.time() + 60
+r = {}
 loaded = False
+deadline = time.time() + 60
 while time.time() < deadline:
     r = cmd({"cmd": "unit_model_state"})
     if r.get("loaded"):

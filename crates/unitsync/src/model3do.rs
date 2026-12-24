@@ -255,6 +255,155 @@ fn between<'a>(t: &'a str, open: &str, close: &str) -> Option<String> {
     Some(t[s..e].trim().to_string())
 }
 
+/// Parse a Spring S3O model into the common mesh. S3O is little-endian with
+/// a flat header, a piece tree and globally referenced texture filenames.
+pub fn parse_s3o(bytes: &[u8]) -> Result<Mesh3d, String> {
+    fn i32le(b: &[u8], off: usize) -> Option<i32> {
+        let mut a = [0u8; 4];
+        a.copy_from_slice(&b[off..off + 4]);
+        Some(i32::from_le_bytes(a))
+    }
+    fn f32le(b: &[u8], off: usize) -> Option<f32> {
+        let mut a = [0u8; 4];
+        a.copy_from_slice(&b[off..off + 4]);
+        Some(f32::from_le_bytes(a))
+    }
+    fn cstr_at(b: &[u8], off: i32) -> String {
+        if off <= 0 || off as usize >= b.len() {
+            return String::new();
+        }
+        let start = off as usize;
+        let mut end = start;
+        while end < b.len() && b[end] != 0 {
+            end += 1;
+        }
+        String::from_utf8_lossy(&b[start..end]).trim().to_string()
+    }
+    if bytes.len() < 56 {
+        return Err("s3o too small".into());
+    }
+    if &bytes[..11] != b"Spring unit" {
+        return Err("not an s3o file".into());
+    }
+    let tex1 = cstr_at(bytes, i32le(bytes, 44).unwrap_or(0));
+    let mut mesh = Mesh3d::default();
+    let root = i32le(bytes, 36).unwrap_or(0);
+    fn load_piece(
+        b: &[u8],
+        off: i32,
+        parent: [f32; 3],
+        texture: &str,
+        mesh: &mut Mesh3d,
+        depth: usize,
+    ) {
+        if depth > 12 || off <= 0 || (off as usize) + 52 > b.len() {
+            return;
+        }
+        let o = off as usize;
+        let numchildren = i32le(b, o + 4).unwrap_or(0);
+        let children = i32le(b, o + 8).unwrap_or(0);
+        let numverts = i32le(b, o + 12).unwrap_or(0);
+        let verts_off = i32le(b, o + 16).unwrap_or(0);
+        let prim_type = i32le(b, o + 24).unwrap_or(0);
+        let table_size = i32le(b, o + 28).unwrap_or(0);
+        let table_off = i32le(b, o + 32).unwrap_or(0);
+        let ox = f32le(b, o + 40).unwrap_or(0.0);
+        let oy = f32le(b, o + 44).unwrap_or(0.0);
+        let oz = f32le(b, o + 48).unwrap_or(0.0);
+        let np: [f32; 3] = [parent[0] + ox, parent[1] + oy, parent[2] + oz];
+        if numverts > 0 && verts_off > 0 && (verts_off as usize) + numverts as usize * 32 <= b.len() {
+            let base = mesh.verts.len() as u32;
+            for v in 0..numverts {
+                let vo = verts_off as usize + v as usize * 32;
+                let x = f32le(b, vo).unwrap_or(0.0) + np[0];
+                let y = f32le(b, vo + 4).unwrap_or(0.0) + np[1];
+                let z = f32le(b, vo + 8).unwrap_or(0.0) + np[2];
+                mesh.verts.push([x, y, z]);
+                let nx = f32le(b, vo + 12).unwrap_or(0.0);
+                let ny = f32le(b, vo + 16).unwrap_or(1.0);
+                let nz = f32le(b, vo + 20).unwrap_or(0.0);
+                mesh.normals.push([nx, ny, nz]);
+                let u = f32le(b, vo + 24).unwrap_or(0.0);
+                let v = f32le(b, vo + 28).unwrap_or(0.0);
+                mesh.uvs.push([u, v]);
+            }
+            if table_size > 0 && table_off > 0 {
+                let mut idx: Vec<u32> = Vec::with_capacity(table_size as usize);
+                for k in 0..table_size {
+                    let io = table_off as usize + k as usize * 4;
+                    if io + 4 > b.len() {
+                        break;
+                    }
+                    idx.push(i32le(b, io).unwrap_or(0) as u32);
+                }
+                match prim_type {
+                    1 => {
+                        // triangle strip(s), 0xffffffff terminates a strip
+                        let mut run: Vec<u32> = Vec::new();
+                        for &vi in &idx {
+                            if vi == 0xffff_ffff {
+                                for t in run.windows(3) {
+                                    mesh.tris.push(Tri3d {
+                                        v: [base + t[0], base + t[1], base + t[2]],
+                                        uv: [base + t[0], base + t[1], base + t[2]],
+                                        texture: texture.to_string(),
+                                    });
+                                }
+                                run.clear();
+                            } else {
+                                run.push(vi);
+                            }
+                        }
+                        for t in run.windows(3) {
+                            mesh.tris.push(Tri3d {
+                                v: [base + t[0], base + t[1], base + t[2]],
+                                uv: [base + t[0], base + t[1], base + t[2]],
+                                texture: texture.to_string(),
+                            });
+                        }
+                    }
+                    2 => {
+                        // quads: groups of four
+                        for chunk in idx.chunks_exact(4) {
+                            for t in [[chunk[0], chunk[1], chunk[2]], [chunk[0], chunk[2], chunk[3]]] {
+                                mesh.tris.push(Tri3d {
+                                    v: [base + t[0], base + t[1], base + t[2]],
+                                    uv: [base + t[0], base + t[1], base + t[2]],
+                                    texture: texture.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    _ => {
+                        for chunk in idx.chunks_exact(3) {
+                            mesh.tris.push(Tri3d {
+                                v: [base + chunk[0], base + chunk[1], base + chunk[2]],
+                                uv: [base + chunk[0], base + chunk[1], base + chunk[2]],
+                                texture: texture.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if numchildren > 0 && children > 0 {
+            for c in 0..numchildren {
+                let co = children as usize + c as usize * 4;
+                if co + 4 > b.len() {
+                    break;
+                }
+                let child_off = i32le(b, co).unwrap_or(0);
+                load_piece(b, child_off, np, texture, mesh, depth + 1);
+            }
+        }
+    }
+    load_piece(bytes, root, [0.0, 0.0, 0.0], &tex1, &mut mesh, 0);
+    if mesh.verts.is_empty() {
+        return Err("no s3o geometry".into());
+    }
+    Ok(mesh)
+}
+
 /// Parse a Collada (.dae) model into the common mesh. Geometry comes from the
 /// `dae-parser` crate; textures from a tolerant tag scan of the same source.
 pub fn parse_dae(bytes: &[u8]) -> Result<Mesh3d, String> {

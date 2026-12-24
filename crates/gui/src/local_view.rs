@@ -532,70 +532,139 @@ impl LobbyApp {
             }
         }
 
-        egui::Panel::right("unit_detail_panel")
-            .resizable(false)
-            .default_size(330.0)
-            .min_size(260.0)
-            .max_size(460.0)
-            .show(ui, |ui| {
-                self.local_unit_detail(ui, sel_unit.as_ref());
+        // Two columns: unit grid on the left, detail + 3D preview on the
+        // right. Allocate explicitly (egui::Panel would draw on top).
+        let avail_w = ui.available_width();
+        let row_h = ui.available_height();
+        if avail_w >= 900.0 {
+            // Two columns: unit grid left, detail + 3D preview right.
+            let gap = ui.spacing().item_spacing.x;
+            let panel_w = 330.0f32.clamp(240.0, (avail_w - 340.0 - gap).max(240.0));
+            let grid_w = (avail_w - panel_w - gap).max(160.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(grid_w, row_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        self.local_units_grid(ui, &units, true);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(panel_w, row_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .id_salt("unit_detail_scroll")
+                            .show(ui, |ui| {
+                                self.local_unit_detail(ui, sel_unit.as_ref());
+                            });
+                    },
+                );
             });
+        } else {
+            // Narrow window: full-width grid only.
+            self.local_units_grid(ui, &units, false);
+        }
+    }
 
+    /// Unit grid grouped by side/faction with section headers.
+    fn local_units_grid(&mut self, ui: &mut egui::Ui, units: &[usize], show_category: bool) {
+        // Group units by side/faction (from the game's sides), fallback group.
+        let sides = self.local.sides.clone();
+        let mut groups: Vec<(String, Vec<usize>)> =
+            sides.iter().map(|n| (n.clone(), Vec::new())).collect();
+        groups.push(("General".to_string(), Vec::new()));
+        for &i in units {
+            let u = &self.local.units[i];
+            let side = unit_side(u, &sides);
+            if let Some(g) = groups.iter_mut().find(|(n, _)| *n == side) {
+                g.1.push(i);
+            } else {
+                groups.last_mut().unwrap().1.push(i);
+            }
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("local_units_scroll")
             .show(ui, |ui| {
+                let cols = if show_category { 6 } else { 5 };
                 egui::Grid::new("local_units_grid")
-                    .num_columns(6)
+                    .num_columns(cols)
                     .striped(true)
                     .spacing([10.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["", "Unit", "Health", "DPS", "Built by", "Category"] {
+                        let mut headers = vec!["", "Unit", "Health", "DPS", "Built by"];
+                        if show_category {
+                            headers.push("Category");
+                        }
+                        for h in headers {
                             ui.label(RichText::new(h).strong());
                         }
                         ui.end_row();
-                        for i in units.iter().take(500) {
-                            let u = &self.local.units[*i];
-                            let selected =
-                                self.local.unit_selected.as_deref() == Some(u.name.as_str());
-                            if let Some(icon) = self.unit_icon_texture(&u.name) {
-                                ui.add(
-                                    egui::Image::new(&icon)
-                                        .fit_to_exact_size(egui::vec2(24.0, 24.0)),
-                                );
-                            } else {
-                                ui.allocate_exact_size(
-                                    egui::vec2(24.0, 24.0),
-                                    egui::Sense::hover(),
-                                );
+                        for (side_name, idxs) in &groups {
+                            if idxs.is_empty() {
+                                continue;
                             }
-                            let label_resp = ui.label(
-                                RichText::new(&u.human).color(if selected {
-                                    Color32::from_rgb(120, 210, 140)
-                                } else {
-                                    Color32::from_rgb(220, 226, 236)
-                                }),
+                            ui.label(
+                                RichText::new(format!("\u{2014} {side_name} ({} )", idxs.len()))
+                                    .strong()
+                                    .color(Color32::from_rgb(150, 170, 200)),
                             );
-                            ui.label(u.health.round().to_string());
-                            ui.label(if u.dps > 0.0 {
-                                format!("{:.1}", u.dps)
-                            } else {
-                                "-".into()
-                            });
-                            let builders = if u.builders.is_empty() {
-                                "-".to_string()
-                            } else {
-                                u.builders.join(", ")
-                            };
-                            ui.label(RichText::new(builders).size(10.0))
-                                .on_hover_text(&u.builders.join("\n"));
-                            ui.label(RichText::new(&u.category).size(10.0).weak());
-                            if label_resp.clicked() {
-                                let uname = u.name.clone();
-                                self.local.unit_selected = Some(uname.clone());
-                                crate::app::start_unit_model(self, &uname);
-                            }
                             ui.end_row();
+                            for &i in idxs.iter().take(500) {
+                                let u = &self.local.units[i];
+                                let selected = self
+                                    .local
+                                    .unit_selected
+                                    .as_deref()
+                                    == Some(u.name.as_str());
+                                if let Some(icon) = self.unit_icon_texture(&u.name) {
+                                    ui.add(
+                                        egui::Image::new(&icon)
+                                            .fit_to_exact_size(egui::vec2(24.0, 24.0)),
+                                    );
+                                } else {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(24.0, 24.0),
+                                        egui::Sense::hover(),
+                                    );
+                                }
+                                let label_resp = ui.label(
+                                    RichText::new(&u.human).color(if selected {
+                                        Color32::from_rgb(120, 210, 140)
+                                    } else {
+                                        Color32::from_rgb(220, 226, 236)
+                                    }),
+                                );
+                                ui.label(u.health.round().to_string());
+                                ui.label(if u.dps > 0.0 {
+                                    format!("{:.1}", u.dps)
+                                } else {
+                                    "-".into()
+                                });
+                                let builders = if u.builders.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    ellipsize(&u.builders.join(", "), 26)
+                                };
+                                ui.label(RichText::new(builders).size(10.0))
+                                    .on_hover_text(&u.builders.join("\n"));
+                                if show_category {
+                                    ui.label(
+                                        RichText::new(ellipsize(&u.category, 22))
+                                            .size(10.0)
+                                            .weak(),
+                                    )
+                                    .on_hover_text(&u.category);
+                                }
+                                if label_resp.clicked() {
+                                    let uname = u.name.clone();
+                                    self.local.unit_selected = Some(uname.clone());
+                                    crate::app::start_unit_model(self, &uname);
+                                }
+                                ui.end_row();
+                            }
                         }
                     });
             });
@@ -1153,4 +1222,30 @@ impl LobbyApp {
             }
         }
     }
+}
+
+/// Guess the side/faction a unit belongs to from the game's side names.
+fn unit_side(u: &lobby_unitsync::UnitInfo, sides: &[String]) -> String {
+    let name_l = u.name.to_lowercase();
+    for side in sides {
+        let sl = side.to_lowercase();
+        let token = sl.split_whitespace().next().unwrap_or(&sl).to_string();
+        let prefix: String = token.chars().take(3).collect();
+        if prefix.len() < 2 {
+            continue;
+        }
+        if name_l.starts_with(&prefix) || u.category.to_lowercase().contains(&token) {
+            return side.clone();
+        }
+    }
+    "General".to_string()
+}
+
+/// Truncate `text` to `max` chars with an ellipsis (keeps grid columns narrow).
+fn ellipsize(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{cut}\u{2026}")
 }

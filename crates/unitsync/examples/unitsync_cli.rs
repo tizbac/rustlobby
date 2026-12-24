@@ -104,6 +104,12 @@ fn main() {
                 UnitsyncEvent::Sides { game, sides } => {
                     println!("Sides {game}: {:?}", sides)
                 }
+                UnitsyncEvent::UnitModel { .. } => {
+                    println!("unit model received")
+                }
+                UnitsyncEvent::GameFiles { .. } => {
+                    println!("game files received")
+                }
                 UnitsyncEvent::SidePictures(pics) => {
                     println!("SidePictures: {}", pics.len())
                 }

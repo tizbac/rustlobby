@@ -14,7 +14,13 @@ def cmd(d):
     return json.loads(buf)
 
 cmd({"cmd": "tab", "tab": "local"})
-time.sleep(1)
+# Wait for unitsync to finish loading before preloading previews.
+deadline = time.time() + 120
+while time.time() < deadline:
+    st = cmd({"cmd": "state"})["state"]
+    if st["usync"].get("loaded"):
+        break
+    time.sleep(2)
 r = cmd({"cmd": "preload_previews"})
 print("preload:", r)
 maps = None

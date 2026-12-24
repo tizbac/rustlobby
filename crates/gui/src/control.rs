@@ -378,8 +378,11 @@ impl LobbyApp {
             "preload_previews" => {
                 let maps: Vec<String> = self.usync.maps.iter().map(|m| m.name.clone()).collect();
                 let count = maps.len();
+                let ctx = ctx.clone();
                 for m in maps {
-                    self.request_map_preview(&m);
+                    if !crate::app::load_map_preview_cached(self, &ctx, &m) {
+                        self.request_map_preview(&m);
+                    }
                 }
                 Ok(serde_json::json!({"ok": true, "maps": count}))
             }
@@ -633,6 +636,13 @@ impl LobbyApp {
             "battle_sides": self.battle_sides,
             "battle_side_pictures": self.battle_side_pictures.keys().cloned().collect::<Vec<_>>(),
             "game_installed": game_installed,
+            "local_games": self
+                .usync
+                .games
+                .iter()
+                .take(200)
+                .map(|g| g.name.clone())
+                .collect::<Vec<_>>(),
             "local_units": self
                 .local
                 .units

@@ -15,7 +15,7 @@ pub struct Atlas {
     pub rects: HashMap<String, (f32, f32, f32, f32)>,
 }
 
-const CELL: usize = 128;
+const CELL: usize = 256;
 const COLS: usize = 4;
 
 /// Build an atlas texture from decoded images, one cell per image.
@@ -167,7 +167,7 @@ pub fn draw_mesh(
         ];
         let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
         let dot = (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / nl;
-        let shade = (0.45 + 0.55 * dot.abs()).clamp(0.25, 1.0);
+        let shade = (0.55 + 0.45 * dot.abs()).clamp(0.3, 1.0);
 
         let mut m = match atlas {
             Some(at) => Mesh::with_texture(at.tex.id()),

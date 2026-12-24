@@ -22,7 +22,7 @@ chrono.workspace = true
 crossbeam-channel.workspace = true
 eframe.workspace = true
 egui.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "dds", "tga"] }
 lobby-core = { path = "../core" }
 lobby-downloader = { path = "../downloader" }
 lobby-protocol = { path = "../protocol" }

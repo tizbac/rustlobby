@@ -68,6 +68,9 @@ pub struct MapPreview {
     pub map_height: u32,
     /// Base64 of raw little-endian RGB565 pixels (width*height*2 bytes).
     pub rgb565_b64: String,
+    /// Set when unitsync could not produce a preview (map has no minimap).
+    #[serde(default)]
+    pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

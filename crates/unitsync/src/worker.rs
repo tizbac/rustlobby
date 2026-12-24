@@ -66,10 +66,33 @@ fn cstr_to_string(p: *const c_char) -> String {
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
+/// Recursively list files under `root` with `/`-separated relative paths.
+fn list_dir_files(root: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(root: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(root) else {
+            return;
+        };
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let rel = path.strip_prefix(base).unwrap_or(&path);
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else if let Some(s) = rel.to_str() {
+                out.push(s.replace('\\', "/"));
+            }
+        }
+    }
+    walk(root, root, &mut out);
+    out
+}
+
 /// Game archive access: plain zip archives or Rapid/SDP packages (index in
 /// `packages/*.sdp`, content gzipped in `pool/`).
 enum GameArchive {
     Zip(zip::ZipArchive<std::fs::File>),
+    /// Mod installed as a plain directory tree (symlinked .sdd/.sdz).
+    Dir { root: std::path::PathBuf },
     Sdp {
         entries: Vec<(String, String)>,
         lower: std::collections::HashMap<String, usize>,
@@ -92,6 +115,7 @@ impl GameArchive {
             GameArchive::Sdp { entries, .. } => {
                 entries.iter().map(|(n, _)| n.clone()).collect()
             }
+            GameArchive::Dir { root } => list_dir_files(root),
         }
     }
 
@@ -119,6 +143,22 @@ impl GameArchive {
                     }
                 }
                 Err(format!("file not found in archive: {name}"))
+            }
+            GameArchive::Dir { root } => {
+                let cand = root.join(name);
+                if cand.is_file() {
+                    return std::fs::read(&cand).map_err(|e| e.to_string());
+                }
+                let lower = name.to_lowercase();
+                let names = list_dir_files(root);
+                for n in names {
+                    if n.to_lowercase() == lower {
+                        if let Ok(b) = std::fs::read(root.join(&n)) {
+                            return Ok(b);
+                        }
+                    }
+                }
+                Err(format!("file not found in directory: {name}"))
             }
             GameArchive::Sdp { entries, lower, root } => {
                 let idx = *lower
@@ -543,6 +583,7 @@ impl UnitSyncLib {
                 map_width,
                 map_height,
                 rgb565_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                error: String::new(),
             })
         }
     }
@@ -811,7 +852,7 @@ impl UnitSyncLib {
                     std::path::Path::new(&dir).join(path),
                     std::path::Path::new(&dir).join("packages").join(&base),
                 ] {
-                    if cand.is_file() {
+                    if cand.is_file() || cand.is_dir() {
                         return cand;
                     }
                 }
@@ -832,6 +873,9 @@ impl UnitSyncLib {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
+        if full.is_dir() {
+            return Ok(GameArchive::Dir { root: full });
+        }
         if ext == "sdp" || ext == "sdpz" {
             let entries = lobby_downloader::parse_sdp_file(&full, None)?;
             let mut lower = std::collections::HashMap::new();
@@ -865,8 +909,10 @@ impl UnitSyncLib {
         let lower = unit.to_lowercase();
         let candidates = [
             format!("objects3d/{unit}.3do"),
+            format!("objects3d/{unit}.s3o"),
             format!("objects3d/{unit}.dae"),
             format!("objects3d/{lower}.3do"),
+            format!("objects3d/{lower}.s3o"),
             format!("objects3d/{lower}.dae"),
         ];
         for c in &candidates {
@@ -883,7 +929,7 @@ impl UnitSyncLib {
             let ln = n.to_lowercase();
             if ln.starts_with("objects3d/")
                 && ln.contains(&lower)
-                && (ln.ends_with(".3do") || ln.ends_with(".dae"))
+                && (ln.ends_with(".3do") || ln.ends_with(".s3o") || ln.ends_with(".dae"))
             {
                 let buf = z.read(&n)?;
                 let ext = std::path::Path::new(&n)
@@ -1179,7 +1225,11 @@ impl Worker {
             WorkerOp::Ping => Ok(json!({"pong": true})),
             WorkerOp::ListMaps => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
-                Ok(serde_json::to_value(lib.maps()?).map_err(|e| e.to_string())?)
+                let mut maps = lib.maps()?;
+                // Some archives list the same map twice; drop duplicates.
+                let mut seen = std::collections::HashSet::new();
+                maps.retain(|m| seen.insert(m.name.to_lowercase()));
+                Ok(serde_json::to_value(maps).map_err(|e| e.to_string())?)
             }
             WorkerOp::ListGames => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
@@ -1191,8 +1241,23 @@ impl Worker {
             }
             WorkerOp::MapPreview { name, mip_level } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
-                Ok(serde_json::to_value(lib.map_preview(&name, mip_level.unwrap_or(2))?)
-                    .map_err(|e| e.to_string())?)
+                // Report failures as an empty preview with an error message
+                // so the GUI can mark the map instead of waiting forever.
+                let preview =
+                    match lib.map_preview(&name, mip_level.unwrap_or(2)) {
+                        Ok(preview) => preview,
+                        Err(e) => MapPreview {
+                            name: name.clone(),
+                            width: 0,
+                            height: 0,
+                            mip_level: 0,
+                            map_width: 0,
+                            map_height: 0,
+                            rgb565_b64: String::new(),
+                            error: e,
+                        },
+                    };
+                Ok(serde_json::to_value(preview).map_err(|e| e.to_string())?)
             }
             WorkerOp::MapLayer { name, kind } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
@@ -1215,7 +1280,9 @@ impl Worker {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 let mut out = Vec::with_capacity(paths.len());
                 for path in &paths {
-                    out.push(lib.game_file_bytes(&game, path).ok());
+                    out.push(lib.game_file_bytes(&game, path).ok().map(|b| {
+                        base64::engine::general_purpose::STANDARD.encode(b)
+                    }));
                 }
                 Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)
             }

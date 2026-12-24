@@ -9,15 +9,15 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr, CString};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Cursor, Write};
 
 use base64::Engine as _;
 use libloading::Library;
 use serde_json::{json, Value};
 
 use crate::{
-    GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, MapLayer, MapPreview, SidePicture, WorkerOp,
-    WorkerRequest, WorkerResponse,
+    unitdefs, GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, MapLayer, MapPreview, SidePicture,
+    UnitInfo, WorkerOp, WorkerRequest, WorkerResponse,
 };
 
 type InitFn = unsafe extern "C" fn(bool, i32) -> i32;
@@ -38,6 +38,9 @@ type GetInfoValueFloatFn = unsafe extern "C" fn(i32) -> f32;
 type GetInfoValueBoolFn = unsafe extern "C" fn(i32) -> bool;
 type GetModArchiveFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetModChecksumFromNameFn = unsafe extern "C" fn(*const c_char) -> u32;
+type ProcessUnitsFn = unsafe extern "C" fn() -> i32;
+type GetUnitCountFn = unsafe extern "C" fn() -> i32;
+type GetUnitNameFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetModChecksumFn = unsafe extern "C" fn(i32) -> u32;
 type GetDataDirFn = unsafe extern "C" fn() -> *const c_char;
 type GetDataDirByIndexFn = unsafe extern "C" fn(i32) -> *const c_char;
@@ -344,13 +347,25 @@ impl UnitSyncLib {
             info.max_wind = values.get("maxWind").and_then(|v| v.parse().ok()).unwrap_or(0);
             info.gravity = values.get("gravity").and_then(|v| v.parse().ok()).unwrap_or(0);
             info.start_position_count = 0;
+            let mut xs: Vec<f32> = Vec::new();
+            let mut zs: Vec<f32> = Vec::new();
             if let Some(key_fn) = self.get_optional::<GetInfoKeyFn>(b"GetInfoKey\0") {
+                let float_fn = self.get_optional::<GetInfoValueFloatFn>(b"GetInfoValueFloat\0");
                 for i in 0..n.max(0) {
-                    if cstr_to_string(unsafe { key_fn(i) }) == "xPos" {
+                    let key = cstr_to_string(unsafe { key_fn(i) });
+                    if key == "xPos" {
                         info.start_position_count += 1;
+                        if let Some(ff) = float_fn {
+                            xs.push(unsafe { ff(i) });
+                        }
+                    } else if key == "zPos" {
+                        if let Some(ff) = float_fn {
+                            zs.push(unsafe { ff(i) });
+                        }
                     }
                 }
             }
+            info.start_positions = xs.into_iter().zip(zs.into_iter()).collect();
         }
         Ok(info)
     }
@@ -664,6 +679,214 @@ impl UnitSyncLib {
         (writable, dirs)
     }
 
+    /// Mount a game's primary archive(s) into the unitsync VFS. The VFS also
+    /// understands Rapid/SDP packages (`packages/*.sdp` + `pool/`), so games
+    /// installed through our downloader work the same way.
+    fn mount_game(&self, game: &str) -> Result<(), String> {
+        let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
+        let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
+        let add_all_fn = self.get::<AddAllArchivesFn>(b"AddAllArchives\0")?;
+        let remove_all_fn = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0")?;
+        let cname = CString::new(game).map_err(|_| "invalid game name".to_string())?;
+        let index = unsafe { index_fn(cname.as_ptr()) };
+        if index < 0 {
+            return Err(format!("game not found: {game}"));
+        }
+        let archive = cstr_to_string(unsafe { archive_fn(index) });
+        if archive.is_empty() {
+            return Err(format!("game has no primary archive: {game}"));
+        }
+        let carchive = CString::new(archive).map_err(|_| "invalid archive name".to_string())?;
+        unsafe {
+            remove_all_fn();
+            add_all_fn(carchive.as_ptr());
+        }
+        Ok(())
+    }
+
+    fn unmount_all(&self) {
+        if let Ok(remove_all_fn) = self.get::<RemoveAllArchivesFn>(b"RemoveAllArchives\0") {
+            unsafe { remove_all_fn() };
+        }
+    }
+
+    /// Read a file through the unitsync VFS (archives, SDP pools, dirs).
+    fn vfs_read(&self, path: &str) -> Option<Vec<u8>> {
+        let open_fn = self.get_optional::<OpenFileVfsFn>(b"OpenFileVFS\0")?;
+        let close_fn = self.get_optional::<CloseFileVfsFn>(b"CloseFileVFS\0")?;
+        let read_fn = self.get_optional::<ReadFileVfsFn>(b"ReadFileVFS\0")?;
+        let size_fn = self.get_optional::<FileSizeVfsFn>(b"FileSizeVFS\0")?;
+        let cpath = CString::new(path).ok()?;
+        unsafe {
+            let handle = open_fn(cpath.as_ptr());
+            if handle <= 0 {
+                return None;
+            }
+            let size = size_fn(handle);
+            if size <= 0 {
+                close_fn(handle);
+                return None;
+            }
+            let mut buf = vec![0u8; size as usize];
+            let read = read_fn(handle, buf.as_mut_ptr(), size);
+            close_fn(handle);
+            if read <= 0 {
+                return None;
+            }
+            buf.truncate(read as usize);
+            Some(buf)
+        }
+    }
+
+    /// Build icon for a unit as PNG bytes (base64), decoding DDS/TGA/PNG.
+    fn unit_icon_b64(&self, name: &str) -> Option<String> {
+        let lower = name.to_lowercase();
+        let upper = name.to_uppercase();
+        let candidates = [
+            format!("unitpics/{lower}.dds"),
+            format!("unitpics/{upper}.DDS"),
+            format!("unitpics/{name}.dds"),
+            format!("unitpics/{lower}.tga"),
+            format!("unitpics/{lower}.png"),
+            format!("icons/{lower}.tga"),
+        ];
+        for path in candidates {
+            let Some(bytes) = self.vfs_read(&path) else {
+                continue;
+            };
+            let Ok(img) = image::load_from_memory(&bytes) else {
+                continue;
+            };
+            let rgba = img.to_rgba8();
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                .ok()?;
+            return Some(base64::engine::general_purpose::STANDARD.encode(png));
+        }
+        None
+    }
+
+    /// Full unit-browser data for a game: parsed Lua unit definitions, icons
+    /// and the inverse build-option map ("who builds what"). Results are cached
+    /// on disk per game checksum so re-opening is instant.
+    fn unit_browser(
+        &self,
+        game: &str,
+        cache_dir: &str,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Vec<UnitInfo>, String> {
+        let checksum = self
+            .get_optional::<GetModChecksumFromNameFn>(b"GetPrimaryModChecksumFromName\0")
+            .map(|f| {
+                let c = CString::new(game).unwrap_or_default();
+                unsafe { f(c.as_ptr()) }
+            })
+            .unwrap_or(0);
+        let cache_path = if cache_dir.trim().is_empty() {
+            None
+        } else {
+            Some(
+                std::path::Path::new(cache_dir.trim())
+                    .join(format!("units-{checksum}.json")),
+            )
+        };
+        if let Some(cp) = cache_path.as_ref() {
+            if let Ok(text) = std::fs::read_to_string(cp) {
+                if let Ok(units) = serde_json::from_str::<Vec<UnitInfo>>(&text) {
+                    if !units.is_empty() {
+                        progress(1, 1);
+                        return Ok(units);
+                    }
+                }
+            }
+        }
+        self.mount_game(game)?;
+        let process_fn = self.get::<ProcessUnitsFn>(b"ProcessUnits\0")?;
+        let count_fn = self.get::<GetUnitCountFn>(b"GetUnitCount\0")?;
+        let name_fn = self.get::<GetUnitNameFn>(b"GetUnitName\0")?;
+        unsafe {
+            while process_fn() > 0 {}
+        }
+        let count = unsafe { count_fn() }.max(0) as usize;
+        let mut raws: Vec<(unitdefs::UnitRaw, Option<String>)> = Vec::with_capacity(count);
+        for i in 0..count {
+            let uname = cstr_to_string(unsafe { name_fn(i as i32) });
+            progress(raws.len() + 1, count);
+            if uname.is_empty() {
+                continue;
+            }
+            let Some(src) = self.vfs_read(&format!("units/{uname}.lua")) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(src) else {
+                continue;
+            };
+            let Some(lua) = unitdefs::parse_unit_lua(&text) else {
+                continue;
+            };
+            let Some(raw) = unitdefs::extract_unit(&uname, &lua) else {
+                continue;
+            };
+            let icon = self.unit_icon_b64(&uname);
+            raws.push((raw, icon));
+        }
+        self.unmount_all();
+        // Inverse build options: unit -> who can build it.
+        let mut builders: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (raw, _) in &raws {
+            for opt in &raw.build_options {
+                builders
+                    .entry(opt.clone())
+                    .or_default()
+                    .push(raw.name.clone());
+            }
+        }
+        let units: Vec<UnitInfo> = raws
+            .into_iter()
+            .map(|(raw, icon)| {
+                let dps = unitdefs::unit_dps(&raw);
+                let mut bs = builders.get(&raw.name).cloned().unwrap_or_default();
+                bs.sort();
+                UnitInfo {
+                    name: raw.name,
+                    human: raw.human,
+                    health: raw.health,
+                    dps,
+                    build_energy: raw.build_energy,
+                    build_metal: raw.build_metal,
+                    build_time: raw.build_time,
+                    builder: raw.builder,
+                    category: raw.category,
+                    objectname: raw.objectname,
+                    footprintx: raw.footprintx,
+                    footprintz: raw.footprintz,
+                    build_options: raw.build_options,
+                    builders: bs,
+                    weapons: raw
+                        .weapons
+                        .into_iter()
+                        .map(|w| crate::UnitWeaponInfo {
+                            name: w.name,
+                            damage: w.damage,
+                            reloadtime: w.reloadtime,
+                        })
+                        .collect(),
+                    icon_b64: icon,
+                }
+            })
+            .collect();
+        if let Some(cp) = cache_path.as_ref() {
+            if let Some(parent) = cp.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(text) = serde_json::to_string(&units) {
+                let _ = std::fs::write(cp, text);
+            }
+        }
+        Ok(units)
+    }
+
     fn load_data(&self) -> Result<LoadedData, String> {
         let version = self.version();
         let (writable_data_dir, data_dirs) = self.data_dirs();
@@ -719,7 +942,7 @@ fn preload_dependencies() -> Vec<()> {
 }
 
 impl Worker {
-    fn handle(&mut self, op: WorkerOp) -> Result<Value, String> {
+    fn handle(&mut self, op: WorkerOp, out: &mut dyn Write) -> Result<Value, String> {
         match op {
             WorkerOp::Load { path } => {
                 // Drop old lib (UnInit is called in Drop) before loading the new one.
@@ -759,6 +982,19 @@ impl Worker {
             WorkerOp::GameInfo { name } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.game_info(&name)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::UnitBrowser { game, cache_dir } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                let g = game.clone();
+                let units = lib.unit_browser(&game, &cache_dir, |done, total| {
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        json!({"progress": true, "game": g, "done": done, "total": total})
+                    );
+                    let _ = out.flush();
+                })?;
+                Ok(serde_json::to_value(units).map_err(|e| e.to_string())?)
             }
             WorkerOp::ListSides { game } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
@@ -860,7 +1096,7 @@ pub fn run_worker() -> ! {
             Ok(req) => {
                 let id = req.id;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    worker.handle(req.op)
+                    worker.handle(req.op, &mut out)
                 }));
                 match result {
                     Ok(Ok(value)) => WorkerResponse {

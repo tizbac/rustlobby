@@ -105,6 +105,12 @@ fn main() {
                 UnitsyncEvent::SidePictures(pics) => {
                     println!("SidePictures: {}", pics.len())
                 }
+                UnitsyncEvent::UnitProgress { game, done, total } => {
+                    println!("UnitProgress {game}: {done}/{total}")
+                }
+                UnitsyncEvent::Units { game, units } => {
+                    println!("Units {game}: {}", units.len())
+                }
                 UnitsyncEvent::RefreshedMap(m) => println!("RefreshedMap: {:?}", m),
                 UnitsyncEvent::RefreshedGame(g) => println!("RefreshedGame: {:?}", g),
                 UnitsyncEvent::Error { op, message } => println!("Error {op}: {message}"),

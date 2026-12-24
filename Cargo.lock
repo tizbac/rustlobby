@@ -1953,6 +1953,7 @@ dependencies = [
  "anyhow",
  "base64",
  "crossbeam-channel",
+ "image",
  "libc",
  "libloading",
  "lobby-web-bridge",

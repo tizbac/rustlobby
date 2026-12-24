@@ -26,6 +26,7 @@ use serde_json::Value;
 pub mod engines;
 #[cfg(target_arch = "wasm32")]
 mod engines_wasm;
+pub mod unitdefs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod worker;
 
@@ -105,6 +106,9 @@ pub struct MapInfo {
     pub max_wind: i32,
     pub gravity: i32,
     pub start_position_count: i32,
+    /// Start positions in map coordinates (x, z), for browser overlays.
+    #[serde(default)]
+    pub start_positions: Vec<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -149,6 +153,9 @@ pub enum WorkerOp {
     GameInfo { name: String },
     ListSides { game: String },
     ListSidePictures { game: String },
+    /// Full unit browser data for a game (definitions, icons, builders),
+    /// cached on disk per game checksum.
+    UnitBrowser { game: String, cache_dir: String },
     RefreshMap { name: String },
     RefreshGame { name: String },
 }
@@ -171,6 +178,37 @@ pub struct WorkerResponse {
 }
 
 /// Events sent from the worker manager thread to the UI.
+/// One weapon of a unit, as shown in the local game browser.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitWeaponInfo {
+    pub name: String,
+    pub damage: f64,
+    pub reloadtime: f64,
+}
+
+/// One unit of a game/mod, as shown in the local game browser.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitInfo {
+    pub name: String,
+    pub human: String,
+    pub health: f64,
+    pub dps: f64,
+    pub build_energy: f64,
+    pub build_metal: f64,
+    pub build_time: f64,
+    pub builder: bool,
+    pub category: String,
+    pub objectname: String,
+    pub footprintx: u32,
+    pub footprintz: u32,
+    pub build_options: Vec<String>,
+    /// Units whose build options include this unit.
+    pub builders: Vec<String>,
+    pub weapons: Vec<UnitWeaponInfo>,
+    /// PNG bytes (base64) of the unit's build icon, if found.
+    pub icon_b64: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UnitsyncEvent {
     Loaded(LoadedData),
@@ -183,6 +221,9 @@ pub enum UnitsyncEvent {
     GameInfo(GameInfo),
     Sides(Vec<String>),
     SidePictures(Vec<SidePicture>),
+    /// Progress of the unit browser data load (0..=total).
+    UnitProgress { game: String, done: usize, total: usize },
+    Units { game: String, units: Vec<UnitInfo> },
     RefreshedMap(MapEntry),
     RefreshedGame(GameEntry),
     Pong,
@@ -337,6 +378,12 @@ impl UnitsyncClient {
             game: game.into(),
         }));
     }
+    pub fn unit_browser(&self, game: impl Into<String>, cache_dir: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::UnitBrowser {
+            game: game.into(),
+            cache_dir: cache_dir.into(),
+        }));
+    }
     pub fn refresh_map(&self, name: impl Into<String>) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::RefreshMap {
             name: name.into(),
@@ -454,12 +501,41 @@ fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<Un
                 if line.is_empty() {
                     continue;
                 }
-                match serde_json::from_str::<WorkerResponse>(line) {
-                    Ok(resp) => handle_response(&mut st, resp, &evt, &tx),
+                match serde_json::from_str::<serde_json::Value>(line) {
+                    Ok(value) => {
+                        if value.get("progress").and_then(|p| p.as_bool()) == Some(true) {
+                            let _ = evt.send(UnitsyncEvent::UnitProgress {
+                                game: value
+                                    .get("game")
+                                    .and_then(|g| g.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                done: value.get("done").and_then(|d| d.as_u64()).unwrap_or(0) as usize,
+                                total: value
+                                    .get("total")
+                                    .and_then(|d| d.as_u64())
+                                    .unwrap_or(0) as usize,
+                            });
+                            continue;
+                        }
+                        match serde_json::from_value::<WorkerResponse>(value) {
+                            Ok(resp) => handle_response(&mut st, resp, &evt, &tx),
+                            Err(e) => {
+                                let _ = evt.send(UnitsyncEvent::Error {
+                                    op: "worker".into(),
+                                    message: format!(
+                                        "invalid response from unitsync worker: {e}: {line}"
+                                    ),
+                                });
+                            }
+                        }
+                    }
                     Err(e) => {
                         let _ = evt.send(UnitsyncEvent::Error {
                             op: "worker".into(),
-                            message: format!("invalid response from unitsync worker: {e}: {line}"),
+                            message: format!(
+                                "invalid response from unitsync worker: {e}: {line}"
+                            ),
                         });
                     }
                 }
@@ -909,6 +985,22 @@ fn handle_response(
                 }
             }
         }
+        WorkerOp::UnitBrowser { game, .. } => {
+            match serde_json::from_value::<Vec<UnitInfo>>(resp.result) {
+                Ok(units) => {
+                    let _ = evt.send(UnitsyncEvent::Units {
+                        game: game.clone(),
+                        units,
+                    });
+                }
+                Err(e) => {
+                    let _ = evt.send(UnitsyncEvent::Error {
+                        op: "unit_browser".into(),
+                        message: format!("invalid response: {e}"),
+                    });
+                }
+            }
+        }
         WorkerOp::RefreshMap { .. } => match serde_json::from_value::<MapEntry>(resp.result) {
             Ok(entry) => {
                 let _ = evt.send(UnitsyncEvent::RefreshedMap(entry));
@@ -948,6 +1040,7 @@ fn op_name(op: &WorkerOp) -> &'static str {
         WorkerOp::GameInfo { .. } => "game_info",
         WorkerOp::ListSides { .. } => "list_sides",
         WorkerOp::ListSidePictures { .. } => "list_side_pictures",
+        WorkerOp::UnitBrowser { .. } => "unit_browser",
         WorkerOp::RefreshMap { .. } => "refresh_map",
         WorkerOp::RefreshGame { .. } => "refresh_game",
     }

@@ -7,8 +7,10 @@
 
 use std::path::PathBuf;
 
+use crossbeam_channel::unbounded;
 use egui::{Color32, RichText};
 use lobby_core::{build_local_script, spawn_detached, write_script, LaunchSpec};
+use lobby_downloader::replays::ReplayInfo;
 
 use crate::app::{LocalTab, LobbyApp};
 
@@ -148,7 +150,11 @@ impl LobbyApp {
 
         // ----- Tabs -----
         ui.horizontal(|ui| {
-            for (tab, label) in [(LocalTab::Maps, "Maps"), (LocalTab::Games, "Games")] {
+            for (tab, label) in [
+                (LocalTab::Maps, "Maps"),
+                (LocalTab::Games, "Games"),
+                (LocalTab::Replays, "Replays"),
+            ] {
                 if ui
                     .add(egui::Button::selectable(self.local.tab == tab, label))
                     .clicked()
@@ -162,6 +168,7 @@ impl LobbyApp {
         match self.local.tab {
             LocalTab::Maps => self.local_maps_tab(ui),
             LocalTab::Games => self.local_games_tab(ui),
+            LocalTab::Replays => self.local_replays_tab(ui),
         }
     }
 
@@ -583,6 +590,138 @@ impl LobbyApp {
             }
             Err(e) => self.show_toast(format!("Failed to launch: {e}")),
         }
+    }
+
+
+    fn scan_replays(&mut self) {
+        if self.local.replays_scanning || self.local.replay_scan_rx.is_some() {
+            return;
+        }
+        let root = PathBuf::from(&self.downloads.root);
+        let (tx, rx) = unbounded::<Vec<ReplayInfo>>();
+        std::thread::spawn(move || {
+            let list = lobby_downloader::replays::list_replays(&root);
+            let _ = tx.send(list);
+        });
+        self.local.replay_scan_rx = Some(rx);
+        self.local.replays_scanning = true;
+    }
+
+    /// Launch Spring to watch a replay, downloading the engine that recorded
+    /// it when it is not installed yet.
+    pub fn launch_replay(&mut self, info: &ReplayInfo) {
+        let v = info.engine_version.trim();
+        if v.is_empty() {
+            self.show_toast("Replay does not record an engine version");
+            return;
+        }
+        let engines = self.usync.engines.clone();
+        let engine = engines.iter().find(|e| {
+            e.version == v || e.version.starts_with(&format!("{v}."))
+        });
+        let Some(engine) = engine else {
+            self.start_engine_download(v.to_string(), false);
+            self.show_toast(format!(
+                "Engine {v} is not installed; downloading it now — watch the replay again once it finishes"
+            ));
+            return;
+        };
+        let exe = engine
+            .executable_path
+            .clone()
+            .or_else(|| engine.headless_path.clone());
+        let Some(exe) = exe else {
+            self.show_toast("Engine has no spring executable");
+            return;
+        };
+        let root = PathBuf::from(&self.downloads.root);
+        let spec = LaunchSpec {
+            executable: PathBuf::from(exe),
+            args: vec![info.path.clone()],
+            working_dir: root.clone(),
+            log_file: root.join("rustlobby-replay.log"),
+        };
+        match spawn_detached(&spec) {
+            Ok(game) => {
+                let pid = game.child.id();
+                self.game_pid = Some(pid);
+                self.state
+                    .log_console(format!("watching replay pid {pid}: {}", info.name));
+                self.show_toast(format!("Watching replay (pid {pid})"));
+            }
+            Err(e) => self.show_toast(format!("Failed to launch replay: {e}")),
+        }
+    }
+
+    fn local_replays_tab(&mut self, ui: &mut egui::Ui) {
+        self.scan_replays();
+        if let Some(rx) = self.local.replay_scan_rx.as_ref() {
+            if let Ok(list) = rx.try_recv() {
+                self.local.replays = list;
+                self.local.replays_scanning = false;
+                self.local.replay_scan_rx = None;
+            }
+        }
+        if self.local.replays_scanning {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Scanning replays…");
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Replays ({})", self.local.replays.len())).strong());
+            if ui.button("Rescan").clicked() {
+                self.local.replay_scan_rx = None;
+                self.local.replays_scanning = false;
+                self.scan_replays();
+            }
+        });
+        ui.label(
+            RichText::new("Replays are read from <game files directory>/demos.").weak(),
+        );
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("local_replays_scroll")
+            .show(ui, |ui| {
+                egui::Grid::new("local_replays_grid")
+                    .num_columns(6)
+                    .striped(true)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        for h in ["", "Replay", "Date", "Engine", "Map", "Game"] {
+                            ui.label(RichText::new(h).strong());
+                        }
+                        ui.end_row();
+                        let replays = self.local.replays.clone();
+                        for r in &replays {
+                            if ui.button("Watch").clicked() {
+                                let info = r.clone();
+                                self.launch_replay(&info);
+                            }
+                            ui.label(RichText::new(&r.name).strong());
+                            let date = chrono::DateTime::from_timestamp(r.unix_time as i64, 0)
+                                .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                                .unwrap_or_default();
+                            ui.label(date);
+                            let installed = self
+                                .usync
+                                .engines
+                                .iter()
+                                .any(|e| e.version == r.engine_version);
+                            ui.label(
+                                RichText::new(&r.engine_version).color(if installed {
+                                    Color32::from_rgb(120, 210, 140)
+                                } else {
+                                    Color32::from_rgb(240, 170, 70)
+                                }),
+                            );
+                            ui.label(&r.map);
+                            ui.label(&r.game);
+                            ui.end_row();
+                        }
+                    });
+            });
     }
 
 }

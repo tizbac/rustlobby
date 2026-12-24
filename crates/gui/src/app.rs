@@ -44,6 +44,7 @@ pub enum LocalTab {
     #[default]
     Maps,
     Games,
+    Replays,
 }
 
 /// State for the local map/game browsers and single-player launcher.
@@ -62,6 +63,9 @@ pub struct LocalBrowserUi {
     pub units_loading: bool,
     pub unit_progress: Option<(usize, usize)>,
     pub unit_icons: HashMap<String, egui::TextureHandle>,
+    pub replays: Vec<lobby_downloader::replays::ReplayInfo>,
+    pub replays_scanning: bool,
+    pub replay_scan_rx: Option<Receiver<Vec<lobby_downloader::replays::ReplayInfo>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

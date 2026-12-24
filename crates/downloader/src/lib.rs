@@ -29,6 +29,8 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+pub mod replays;
+
 pub const SPRINGFILES_JSON_URL: &str = "https://springfiles.springrts.com/json.php";
 pub const RAPID_REPOS_URL: &str = "https://repos.springrts.com/repos.gz";
 

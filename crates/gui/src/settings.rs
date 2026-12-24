@@ -8,7 +8,6 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +90,11 @@ impl Default for AppSettings {
             autostart_game: false,
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn config_path() -> PathBuf {
+    PathBuf::from("rustlobby-settings.json")
 }
 
 #[cfg(not(target_arch = "wasm32"))]

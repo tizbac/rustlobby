@@ -1187,6 +1187,30 @@ mod wasm_client {
         pub fn refresh_map(&self, name: impl Into<String>) {
             self.send_op(WorkerOp::RefreshMap { name: name.into() });
         }
+        pub fn unit_browser(
+            &self,
+            game: impl Into<String>,
+            archive: impl Into<String>,
+            cache_dir: impl Into<String>,
+        ) {
+            self.send_op(WorkerOp::UnitBrowser {
+                game: game.into(),
+                archive: archive.into(),
+                cache_dir: cache_dir.into(),
+            });
+        }
+        pub fn unit_model(&self, game: impl Into<String>, unit: impl Into<String>) {
+            self.send_op(WorkerOp::UnitModel {
+                game: game.into(),
+                unit: unit.into(),
+            });
+        }
+        pub fn game_files(&self, game: impl Into<String>, paths: Vec<String>) {
+            self.send_op(WorkerOp::GameFiles {
+                game: game.into(),
+                paths,
+            });
+        }
         pub fn refresh_game(&self, name: impl Into<String>) {
             self.send_op(WorkerOp::RefreshGame { name: name.into() });
         }

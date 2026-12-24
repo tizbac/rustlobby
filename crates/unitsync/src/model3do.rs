@@ -190,6 +190,7 @@ pub fn pieces_to_mesh(pieces: &[Piece3do]) -> Mesh3d {
 /// Scan a Collada document for image/material texture references without a
 /// full fx-API walk: image id -> path, effect id -> image id, material id ->
 /// image path.
+#[cfg(not(target_arch = "wasm32"))]
 fn scan_dae_textures(text: &str) -> (std::collections::HashMap<String, String>, std::collections::HashMap<String, String>) {
     let mut image_path: std::collections::HashMap<String, String> = Default::default();
     let mut effect_image: std::collections::HashMap<String, String> = Default::default();
@@ -241,6 +242,7 @@ fn scan_dae_textures(text: &str) -> (std::collections::HashMap<String, String>, 
     (material_image, image_path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn attr(tag: &str, name: &str) -> Option<String> {
     let needle = format!("{name}=\"");
     let start = tag.find(&needle)? + needle.len();
@@ -249,6 +251,7 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn between<'a>(t: &'a str, open: &str, close: &str) -> Option<String> {
     let s = t.find(open)? + open.len();
     let e = t[s..].find(close)? + s;
@@ -406,6 +409,7 @@ pub fn parse_s3o(bytes: &[u8]) -> Result<Mesh3d, String> {
 
 /// Parse a Collada (.dae) model into the common mesh. Geometry comes from the
 /// `dae-parser` crate; textures from a tolerant tag scan of the same source.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_dae(bytes: &[u8]) -> Result<Mesh3d, String> {
     use std::str::FromStr as _;
     use dae_parser::{ArrayElement, Document, Geometry, GeometryElement, Primitive, Source};
@@ -580,4 +584,10 @@ pub fn parse_dae(bytes: &[u8]) -> Result<Mesh3d, String> {
         return Err("no dae geometry".into());
     }
     Ok(mesh)
+}
+
+/// Web builds have no `dae-parser`; report unsupported instead.
+#[cfg(target_arch = "wasm32")]
+pub fn parse_dae(_bytes: &[u8]) -> Result<Mesh3d, String> {
+    Err("dae models are not supported in the web build".into())
 }

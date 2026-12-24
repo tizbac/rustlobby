@@ -2844,11 +2844,32 @@ pub fn map_cache_dir() -> PathBuf {
 }
 
 pub fn map_cache_info(key: &str) -> Option<MapInfo> {
-    let text = std::fs::read_to_string(map_cache_dir().join(format!("{key}.json"))).ok()?;
-    serde_json::from_str(&text).ok()
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = key;
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let text = std::fs::read_to_string(map_cache_dir().join(format!("{key}.json"))).ok()?;
+        serde_json::from_str(&text).ok()
+    }
 }
 
 pub fn write_map_cache_info(key: &str, info: &MapInfo) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (key, info);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        write_map_cache_info_native(key, info);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_map_cache_info_native(key: &str, info: &MapInfo) {
     let dir = map_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(text) = serde_json::to_string(info) {
@@ -2857,16 +2878,50 @@ pub fn write_map_cache_info(key: &str, info: &MapInfo) {
 }
 
 pub fn map_cache_png(kind: &str, key: &str) -> Option<Vec<u8>> {
-    std::fs::read(map_cache_dir().join(format!("{key}.{kind}.png"))).ok()
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (kind, key);
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::read(map_cache_dir().join(format!("{key}.{kind}.png"))).ok()
+    }
 }
 
 pub fn write_map_cache_png(kind: &str, key: &str, bytes: &[u8]) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (kind, key, bytes);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        write_map_cache_png_native(kind, key, bytes);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_map_cache_png_native(kind: &str, key: &str, bytes: &[u8]) {
     let dir = map_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join(format!("{key}.{kind}.png")), bytes);
 }
 
 pub fn clear_map_cache(key: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = key;
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        clear_map_cache_native(key);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_map_cache_native(key: &str) {
     let dir = map_cache_dir();
     let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
     let _ = std::fs::remove_file(dir.join(format!("{key}.minimap.png")));

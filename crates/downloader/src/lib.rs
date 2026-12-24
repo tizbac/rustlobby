@@ -1422,6 +1422,26 @@ mod tests {
 
 }
 
+/// Web builds have no local filesystem: replay listing stays empty.
+#[cfg(target_arch = "wasm32")]
+pub mod replays {
+    /// Replay metadata (same shape as the native module).
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct ReplayInfo {
+        pub path: String,
+        pub name: String,
+        pub engine_version: String,
+        pub map: String,
+        pub game: String,
+        pub unix_time: u64,
+        pub num_players: i32,
+    }
+
+    pub fn list_replays(_root: &std::path::Path) -> Vec<ReplayInfo> {
+        Vec::new()
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 

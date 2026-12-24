@@ -205,8 +205,9 @@ impl LobbyApp {
         });
         ui.add_space(4.0);
 
-        // Request previews + info for visible maps.
-        for m in self.local_maps_visible(60) {
+        // Request previews for the first visible maps only; each preview makes
+        // the worker LZMA-decode the map archive, so don't queue hundreds.
+        for m in self.local_maps_visible(8) {
             self.request_map_preview(&m);
         }
         if let Some(sel) = self.local.map_selected.clone() {
@@ -457,7 +458,10 @@ impl LobbyApp {
                                         .fit_to_exact_size(egui::vec2(24.0, 24.0)),
                                 );
                             } else {
-                                ui.add_space(24.0);
+                                ui.allocate_exact_size(
+                                    egui::vec2(24.0, 24.0),
+                                    egui::Sense::hover(),
+                                );
                             }
                             let label_resp = ui.label(
                                 RichText::new(&u.human)

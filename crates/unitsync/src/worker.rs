@@ -70,6 +70,9 @@ struct UnitSyncLib {
     lib: Library,
     initialized: bool,
     path: String,
+    /// Cache of decoded map info: GetMapInfoCount LZMA-decodes the map
+    /// archive, which is far too expensive to repeat per preview request.
+    info_cache: std::cell::RefCell<std::collections::HashMap<String, MapInfo>>,
 }
 
 impl UnitSyncLib {
@@ -80,6 +83,7 @@ impl UnitSyncLib {
                 lib,
                 initialized: false,
                 path: path.to_string(),
+                info_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             };
             // Check the few core symbols before calling Init.
             s.init_fn()?;
@@ -302,6 +306,16 @@ impl UnitSyncLib {
     }
 
     fn map_info(&self, wanted: &str) -> Result<MapInfo, String> {
+        let key = wanted.trim().to_lowercase();
+        if let Some(cached) = self.info_cache.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
+        let info = self.map_info_uncached(wanted)?;
+        self.info_cache.borrow_mut().insert(key, info.clone());
+        Ok(info)
+    }
+
+    fn map_info_uncached(&self, wanted: &str) -> Result<MapInfo, String> {
         let count = unsafe { self.get_map_count_fn()?() };
         let name_fn = self.get::<GetMapNameFn>(b"GetMapName\0")?;
         let checksum_fn = self.get::<GetMapChecksumFn>(b"GetMapChecksum\0")?;
@@ -1002,6 +1016,9 @@ impl Worker {
                 let lib = UnitSyncLib::open(&path)?;
                 let data = lib.load_data()?;
                 self.lib = Some(lib);
+                if let Some(l) = self.lib.as_ref() {
+                    l.info_cache.borrow_mut().clear();
+                }
                 Ok(serde_json::to_value(data).map_err(|e| e.to_string())?)
             }
             WorkerOp::Unload => {
@@ -1057,6 +1074,9 @@ impl Worker {
                 Ok(serde_json::to_value(lib.side_pictures(&game)?).map_err(|e| e.to_string())?)
             }
             WorkerOp::RefreshMap { name } => {
+                if let Some(l) = self.lib.as_ref() {
+                    l.info_cache.borrow_mut().remove(&name.to_lowercase());
+                }
                 let path = self
                     .lib
                     .as_ref()

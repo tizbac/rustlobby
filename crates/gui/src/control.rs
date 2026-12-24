@@ -335,6 +335,20 @@ impl LobbyApp {
                 self.start_game_download(game, false);
                 Ok(serde_json::json!({"ok": true}))
             }
+            "choose_content_dir" => {
+                let path = s("path").ok_or_else(|| "missing path".to_string())?;
+                self.choose_content_dir(&path);
+                Ok(serde_json::json!({
+                    "ok": self.content_dir_error.is_none(),
+                    "error": self.content_dir_error,
+                    "spring_root": self.downloads.root,
+                    "content_dir_prompt_open": self.content_dir_prompt_open,
+                }))
+            }
+            "download_latest_engine" => {
+                self.start_engine_download(String::new(), true);
+                Ok(serde_json::json!({"ok": true}))
+            }
             "set_ui" => {
                 if let Some(v) = cmd.get("show_irc_colors").and_then(|v| v.as_bool()) {
                     self.chat.show_irc_colors = v;
@@ -565,6 +579,8 @@ impl LobbyApp {
             "battles": battles,
             "selected_battle": self.battle_list.selected_battle,
             "host_form_open": self.host_form.open,
+            "content_dir_prompt_open": self.content_dir_prompt_open,
+            "spring_root": self.downloads.root,
             "map_installed": map_installed,
             "autostart_game": self.autostart_game,
             "auto_launch_done": self.auto_launch_done,

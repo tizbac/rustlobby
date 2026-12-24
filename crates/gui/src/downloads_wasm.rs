@@ -119,15 +119,29 @@ impl LobbyApp {
     }
 
     pub fn start_engine_download(&mut self, version: String, auto: bool) {
+        let latest = version.trim().is_empty();
+        let version_label = if latest {
+            "latest".to_string()
+        } else {
+            version.clone()
+        };
         let key = format!("engine:{}", crate::app::map_key(&version));
         if self.resource_downloads_running.contains(&key) {
-            self.show_toast(format!("Engine '{version}' is already downloading"));
+            self.show_toast(format!("Engine '{version_label}' is already downloading"));
             return;
         }
         self.resource_downloads_running.insert(key.clone());
         self.auto_download_started.insert(key.clone());
         let id = self.push_bridge_job(
-            format!("{}: {}", if auto { "Auto engine download" } else { "Engine download" }, version),
+            format!(
+                "{}: {}",
+                if auto {
+                    "Auto engine download"
+                } else {
+                    "Engine download"
+                },
+                version_label
+            ),
             key,
         );
         lobby_web_bridge::send(serde_json::json!({
@@ -136,13 +150,22 @@ impl LobbyApp {
     }
 
     pub fn maybe_auto_download_battle_resources(&mut self) {
-        if !self.state.logged_in || !self.usync.loaded {
+        if !self.state.logged_in {
             return;
         }
         let Some(info) = self.state.current_battle_info().cloned() else {
             return;
         };
-        if !self.map_is_installed(&info.map) {
+        // Fresh installs can lack UnitSync entirely; still fetch the battle's
+        // map/game/engine. If an engine exists, wait for UnitSync to load so
+        // installed resources are not redownloaded from empty lists.
+        if !self.usync.loaded
+            && (self.usync.scanning_engines || !self.usync.engines.is_empty())
+        {
+            return;
+        }
+        let map_installed = self.usync.loaded && self.map_is_installed(&info.map);
+        if !map_installed {
             let key = format!("map:{}", crate::app::map_key(&info.map));
             if !self.auto_download_started.contains(&key)
                 && !self.resource_downloads_running.contains(&key)
@@ -150,7 +173,8 @@ impl LobbyApp {
                 self.start_map_download(info.map.clone(), true);
             }
         }
-        if !self.game_is_installed(&info.mod_name) {
+        let game_installed = self.usync.loaded && self.game_is_installed(&info.mod_name);
+        if !game_installed {
             let key = format!("game:{}", crate::app::map_key(&info.mod_name));
             if !self.auto_download_started.contains(&key)
                 && !self.resource_downloads_running.contains(&key)
@@ -172,11 +196,33 @@ impl LobbyApp {
 
     pub fn downloads_view(&mut self, ui: &mut egui::Ui) {
         ui.heading("Downloads");
-        ui.horizontal(|ui| {
-            ui.label("Spring root");
-            ui.add(egui::TextEdit::singleline(&mut self.downloads.root).desired_width(360.0));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Game files directory");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.downloads.root)
+                    .desired_width(360.0)
+                    .hint_text(crate::util::default_spring_root().to_string_lossy().as_ref()),
+            );
+            if ui
+                .button("Use default")
+                .on_hover_text("Create/switch to the default user content directory")
+                .clicked()
+            {
+                let root = crate::util::default_spring_root().to_string_lossy().into_owned();
+                self.choose_content_dir(&root);
+            }
+            if ui
+                .button("Change...")
+                .on_hover_text("Choose where maps, games and engines are stored")
+                .clicked()
+            {
+                self.open_content_dir_prompt();
+            }
         });
         ui.separator();
+
+        self.show_install_latest_engine_ui(ui);
+
         ui.horizontal_wrapped(|ui| {
             let mut category = self.downloads.search.category;
             egui::ComboBox::from_id_salt("wasm_download_search_category")

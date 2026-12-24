@@ -644,6 +644,7 @@ impl LobbyApp {
         let mut lookup_map: Option<String> = None;
         let mut lookup_game: Option<String> = None;
         let mut download_host_map: Option<String> = None;
+        let mut download_latest_engine = false;
         if form.open && !form.map_name.trim().is_empty() {
             self.request_map_preview(&form.map_name);
         }
@@ -656,6 +657,7 @@ impl LobbyApp {
         let engines = &self.usync.engines;
         let active_unitsync_path = self.usync.path.clone();
         let unitsync_version = self.usync.version.clone();
+        let engine_download_running = self.resource_downloads_running.contains("engine:");
 
         egui::Window::new("Host Battle")
             .collapsible(false)
@@ -886,10 +888,20 @@ impl LobbyApp {
                         RichText::new(if self.usync.scanning_engines {
                             "Scanning engines..."
                         } else {
-                            "No engines discovered under <spring-root>/engine"
+                            "No engines discovered under <game-files-directory>/engine"
                         })
                         .italics(),
                     );
+                    if !self.usync.scanning_engines {
+                        if engine_download_running {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Downloading latest engine...");
+                            });
+                        } else if ui.button("Download latest engine").clicked() {
+                            download_latest_engine = true;
+                        }
+                    }
                 } else {
                     egui::ScrollArea::horizontal()
                         .id_salt("host_engine_list")
@@ -945,6 +957,9 @@ impl LobbyApp {
 
         if cancel_clicked {
             open = false;
+        }
+        if download_latest_engine {
+            self.start_engine_download(String::new(), true);
         }
         if let Some(name) = download_host_map {
             self.start_map_download(name, false);

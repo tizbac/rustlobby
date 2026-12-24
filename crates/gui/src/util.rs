@@ -7,25 +7,36 @@ use egui::{Color32, RichText};
 use lobby_core::{parse_irc, strip_irc, ChatKind, ChatLine, IRC_PALETTE};
 use lobby_protocol::StartRect;
 
+/// User-specific default content directory for game files.
+///
+/// This intentionally uses a directory in the current user's home, not a
+/// system-wide installation path:
+/// * Linux/macOS: `$HOME/.spring`
+/// * Windows: `%USERPROFILE%\Documents\My Games\Spring`
 pub fn default_spring_root() -> PathBuf {
     if cfg!(windows) {
         if let Ok(profile) = std::env::var("USERPROFILE") {
-            return PathBuf::from(profile)
-                .join("Documents")
-                .join("My Games")
-                .join("Spring");
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile)
+                    .join("Documents")
+                    .join("My Games")
+                    .join("Spring");
+            }
         }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home)
+                    .join("Documents")
+                    .join("My Games")
+                    .join("Spring");
+            }
+        }
+        return PathBuf::from(".spring");
     }
     if let Ok(home) = std::env::var("HOME") {
-        let snap = PathBuf::from(&home)
-            .join("snap")
-            .join("springlobby-nsg")
-            .join("common")
-            .join(".spring");
-        if snap.is_dir() {
-            return snap;
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".spring");
         }
-        return PathBuf::from(home).join(".spring");
     }
     PathBuf::from(".spring")
 }

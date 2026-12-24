@@ -408,13 +408,23 @@ impl LobbyApp {
     }
 
     pub fn maybe_auto_download_battle_resources(&mut self) {
-        if !self.state.logged_in || !self.usync.loaded {
+        if !self.state.logged_in {
             return;
         }
         let Some(info) = self.state.current_battle_info().cloned() else {
             return;
         };
-        if !self.map_is_installed(&info.map) {
+        // A fresh installation may have no UnitSync at all. In that case still
+        // download the map/game/engine needed by the battle. If engines exist
+        // but UnitSync is not loaded yet, wait for the scan/auto-load instead
+        // of guessing from filesystem-less empty lists.
+        if !self.usync.loaded
+            && (self.usync.scanning_engines || !self.usync.engines.is_empty())
+        {
+            return;
+        }
+        let map_installed = self.usync.loaded && self.map_is_installed(&info.map);
+        if !map_installed {
             let key = format!("map:{}", crate::app::map_key(&info.map));
             if !self.auto_download_started.contains(&key)
                 && !self.resource_downloads_running.contains(&key)
@@ -422,7 +432,8 @@ impl LobbyApp {
                 self.start_map_download(info.map.clone(), true);
             }
         }
-        if !self.game_is_installed(&info.mod_name) {
+        let game_installed = self.usync.loaded && self.game_is_installed(&info.mod_name);
+        if !game_installed {
             let key = format!("game:{}", crate::app::map_key(&info.mod_name));
             if !self.auto_download_started.contains(&key)
                 && !self.resource_downloads_running.contains(&key)
@@ -683,9 +694,15 @@ impl LobbyApp {
     }
 
     pub fn start_engine_download(&mut self, version: String, auto: bool) {
+        let latest = version.trim().is_empty();
+        let version_label = if latest {
+            "latest".to_string()
+        } else {
+            version.clone()
+        };
         let key = format!("engine:{}", crate::app::map_key(&version));
         if self.resource_downloads_running.contains(&key) {
-            self.show_toast(format!("Engine '{version}' is already downloading"));
+            self.show_toast(format!("Engine '{version_label}' is already downloading"));
             return;
         }
         self.resource_downloads_running.insert(key.clone());
@@ -702,7 +719,7 @@ impl LobbyApp {
                 } else {
                     "Engine download"
                 },
-                version
+                version_label
             ),
             bytes: 0,
             total: None,
@@ -716,10 +733,10 @@ impl LobbyApp {
         self.state.log_console(format!(
             "{}engine download started: {}",
             if auto { "auto " } else { "" },
-            version
+            version_label
         ));
         if auto {
-            self.show_toast(format!("Auto-downloading engine: {version}"));
+            self.show_toast(format!("Auto-downloading engine: {version_label}"));
         }
         std::thread::spawn(move || {
             let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
@@ -742,9 +759,13 @@ impl LobbyApp {
                     chosen = pick_best_engine_result(&version, &sf);
                 }
                 let chosen = chosen.ok_or_else(|| {
-                    format!(
-                        "No engine archive found for '{version}' (BAR GitHub and SpringFiles)"
-                    )
+                    if latest {
+                        "No engine archive found (BAR GitHub and SpringFiles)".to_string()
+                    } else {
+                        format!(
+                            "No engine archive found for '{version}' (BAR GitHub and SpringFiles)"
+                        )
+                    }
                 })?;
                 let _ = tx.send(DownloadMsg::Progress {
                     id,
@@ -805,20 +826,34 @@ impl LobbyApp {
 
     pub fn downloads_view(&mut self, ui: &mut egui::Ui) {
         ui.heading("Downloads");
-        ui.horizontal(|ui| {
-            ui.label("Spring root");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Game files directory");
             ui.add(
                 egui::TextEdit::singleline(&mut self.downloads.root)
                     .desired_width(360.0)
-                    .hint_text("~/.spring"),
+                    .hint_text(crate::util::default_spring_root().to_string_lossy().as_ref()),
             );
-            if ui.button("Use default").clicked() {
-                self.downloads.root = crate::util::default_spring_root()
-                    .to_string_lossy()
-                    .into_owned();
+            if ui
+                .button("Use default")
+                .on_hover_text("Create/switch to the default user content directory")
+                .clicked()
+            {
+                let root = crate::util::default_spring_root().to_string_lossy().into_owned();
+                self.choose_content_dir(&root);
+            }
+            if ui
+                .button("Change...")
+                .on_hover_text("Choose where maps, games and engines are stored")
+                .clicked()
+            {
+                self.open_content_dir_prompt();
             }
         });
         ui.separator();
+
+        // Fresh/no-Spring installations: offer engine setup without requiring
+        // UnitSync to be loaded first.
+        self.show_install_latest_engine_ui(ui);
 
         // Search controls.
         ui.horizontal_wrapped(|ui| {

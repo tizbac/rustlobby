@@ -15,6 +15,50 @@ use serde::{Deserialize, Serialize};
 
 pub const KEYRING_SERVICE: &str = "rustlobby";
 
+/// Default server presets, matching SkyLobby's current default list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerPreset {
+    pub alias: &'static str,
+    pub host: &'static str,
+    pub port: &'static str,
+}
+
+pub const DEFAULT_SERVERS: &[ServerPreset] = &[
+    ServerPreset {
+        alias: "Recoil Official",
+        host: "lobby.recoilengine.org",
+        port: "8200",
+    },
+    ServerPreset {
+        alias: "Metal Factions",
+        host: "mfserver3.metalfactions.pt",
+        port: "8200",
+    },
+    ServerPreset {
+        alias: "Spring Official",
+        host: "lobby.springrts.com",
+        port: "8200",
+    },
+    ServerPreset {
+        alias: "Tech Annihilation",
+        host: "lobby.techa-rts.com",
+        port: "8200",
+    },
+    ServerPreset {
+        alias: "Beyond All Reason",
+        host: "server4.beyondallreason.info",
+        port: "8200",
+    },
+];
+
+pub fn find_server_preset(host: &str, port: &str) -> Option<&'static ServerPreset> {
+    let host = host.trim();
+    let port = port.trim();
+    DEFAULT_SERVERS
+        .iter()
+        .find(|p| p.host.eq_ignore_ascii_case(host) && p.port == port)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {

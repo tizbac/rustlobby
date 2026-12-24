@@ -5,6 +5,7 @@ use egui::{Color32, RichText};
 use lobby_core::{display_channel, ChatLine, ChatTarget, ClientCommand, ConnectionState, LobbyState};
 
 use crate::app::{ChatTab, LobbyApp, MainTab};
+use crate::settings::{find_server_preset, DEFAULT_SERVERS};
 use crate::util::{draw_chat_line, user_name_color};
 
 impl LobbyApp {
@@ -26,6 +27,42 @@ impl LobbyApp {
                 .inner_margin(16.0)
                 .show(ui, |ui| {
                     ui.set_width(390.0);
+                    let current_preset = find_server_preset(&self.login_host, &self.login_port);
+                    let selected_text = match current_preset {
+                        Some(p) => format!("{} ({}:{})", p.alias, p.host, p.port),
+                        None => {
+                            if self.login_host.trim().is_empty() {
+                                "Choose a server".to_string()
+                            } else {
+                                format!(
+                                    "Custom ({}:{})",
+                                    self.login_host.trim(),
+                                    self.login_port.trim()
+                                )
+                            }
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("login_server_preset")
+                        .selected_text(selected_text)
+                        .width(358.0)
+                        .show_ui(ui, |ui| {
+                            for preset in DEFAULT_SERVERS {
+                                if ui
+                                    .selectable_label(
+                                        current_preset.is_some_and(|p| p.alias == preset.alias),
+                                        format!(
+                                            "{} ({}:{})",
+                                            preset.alias, preset.host, preset.port
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    self.login_host = preset.host.into();
+                                    self.login_port = preset.port.into();
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label("Server");
                         ui.add(

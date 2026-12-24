@@ -47,7 +47,7 @@ impl LobbyApp {
                 ui.spinner();
             }
         });
-        ui.label(format!("Spring root: {}", self.downloads.root));
+        ui.label(format!("Game files directory: {}", self.downloads.root));
         ui.label(format!("Game data version: {}", if self.usync.version.is_empty() { "(not loaded)" } else { &self.usync.version }));
         ui.label(format!("Writable data dir: {}", if self.usync.data_dir.is_empty() { "(unknown)" } else { &self.usync.data_dir }));
         ui.separator();
@@ -67,10 +67,14 @@ impl LobbyApp {
         });
         if self.usync.engines.is_empty() {
             ui.label(
-                RichText::new("No installed engines discovered under <spring-root>/engine yet.")
-                    .italics()
-                    .color(Color32::from_rgb(140, 150, 170)),
+                RichText::new(
+                    "No installed engines discovered under <game-files-directory>/engine yet.",
+                )
+                .italics()
+                .color(Color32::from_rgb(140, 150, 170)),
             );
+            ui.add_space(4.0);
+            self.show_install_latest_engine_ui(ui);
         } else {
             let mut load_path: Option<String> = None;
             egui::ScrollArea::vertical()

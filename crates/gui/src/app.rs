@@ -12,7 +12,7 @@ use std::time::Instant;
 use web_time::Instant;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use eframe::egui;
+use eframe::egui::{self, Color32, RichText};
 use lobby_core::{
     build_start_script, spawn_detached, write_script, ClientCommand, ConnectionState, LaunchSpec,
     LobbyClient, LobbyState, NetEvent,
@@ -530,6 +530,9 @@ pub struct LobbyApp {
     pub map_height_raw: HashMap<String, HeightmapRaw>,
     pub auto_download_started: HashSet<String>,
     pub resource_downloads_running: HashSet<String>,
+    pub content_dir_prompt_open: bool,
+    pub content_dir_draft: String,
+    pub content_dir_error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub control: Option<crate::control::ControlServer>,
     pub rank_textures: HashMap<u8, egui::TextureHandle>,
@@ -626,6 +629,9 @@ impl LobbyApp {
             map_height_raw: HashMap::new(),
             auto_download_started: HashSet::new(),
             resource_downloads_running: HashSet::new(),
+            content_dir_prompt_open: saved.spring_root.trim().is_empty(),
+            content_dir_draft: root.to_string_lossy().into_owned(),
+            content_dir_error: None,
             #[cfg(not(target_arch = "wasm32"))]
             control: crate::control::ControlServer::maybe_start(),
             rank_textures: HashMap::new(),
@@ -708,6 +714,108 @@ impl LobbyApp {
             }
         }
         result
+    }
+
+    pub fn open_content_dir_prompt(&mut self) {
+        self.content_dir_draft = self.downloads.root.clone();
+        self.content_dir_error = None;
+        self.content_dir_prompt_open = true;
+    }
+
+    /// Set the user's Spring content directory (maps/games/engines), creating
+    /// it when necessary. This is asked on first launch for new installations.
+    pub fn choose_content_dir(&mut self, raw: &str) {
+        let input = raw.trim();
+        if input.is_empty() {
+            self.content_dir_error = Some("Enter a directory path first".into());
+            return;
+        }
+        let mut root = PathBuf::from(input);
+        if input == "~" {
+            if let Ok(home) = std::env::var("HOME") {
+                root = PathBuf::from(home);
+            }
+        } else if let Some(rest) = input.strip_prefix("~/") {
+            if let Ok(home) = std::env::var("HOME") {
+                root = PathBuf::from(home).join(rest);
+            }
+        }
+        if root.as_os_str().is_empty() {
+            self.content_dir_error = Some("Enter a directory path first".into());
+            return;
+        }
+        if root.is_relative() {
+            self.content_dir_error = Some(
+                "Enter an absolute path (for example ~/.spring or a full Windows path)".into(),
+            );
+            return;
+        }
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            self.content_dir_error = Some(format!("Could not create {root:?}: {e}"));
+            return;
+        }
+        self.downloads.root = root.to_string_lossy().into_owned();
+        self.content_dir_draft = self.downloads.root.clone();
+        self.content_dir_error = None;
+        self.content_dir_prompt_open = false;
+        self.clear_map_caches();
+        self.usync.engines.clear();
+        self.usync.version.clear();
+        self.usync.data_dir.clear();
+        self.usync.selected_map = None;
+        self.usync.selected_game = None;
+        self.usync.loaded = false;
+        self.usync.loading = false;
+        self.usync.path.clear();
+        self.usync.auto_load_unitsync = true;
+        self.usync.status = "Scanning for installed engines...".into();
+        self.state
+            .log_console(format!("game files directory: {}", self.downloads.root));
+        self.show_toast(format!("Game files directory: {}", self.downloads.root));
+        if let Err(e) = self.save_settings() {
+            self.state.log_console(format!("could not save content directory: {e}"));
+        }
+        self.start_engine_scan();
+    }
+
+    /// Show a call-to-action when the content directory contains no Spring
+    /// engine. Returns true when the user requested a latest-engine download.
+    pub fn show_install_latest_engine_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.usync.scanning_engines || !self.usync.engines.is_empty() {
+            return false;
+        }
+        let mut requested = false;
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(28, 34, 46))
+            .corner_radius(5.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Spring engine not installed").strong());
+                ui.label(
+                    RichText::new(format!(
+                        "No engine was found in {}.\
+                         \nDownload the latest available engine; it is extracted into \
+                         {}/engine and loaded automatically.",
+                        self.downloads.root, self.downloads.root
+                    )),
+
+                );
+                ui.add_space(4.0);
+                let running = self.resource_downloads_running.contains("engine:");
+                if running {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Downloading latest engine...");
+                    });
+                } else if ui
+                    .add(egui::Button::new(RichText::new("Download latest engine").strong()))
+                    .clicked()
+                {
+                    self.start_engine_download(String::new(), true);
+                    requested = true;
+                }
+            });
+        requested
     }
 
     pub fn on_save_credentials_toggled(&mut self) {
@@ -1898,6 +2006,63 @@ impl LobbyApp {
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
+        if self.content_dir_prompt_open {
+            let mut open = true;
+            let default_root = default_spring_root().to_string_lossy().into_owned();
+            egui::Window::new("Choose game files directory")
+                .collapsible(false)
+                .resizable(false)
+                .default_width(560.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "No RustLobby game files directory has been selected yet.\n\
+                             Maps, games and engine builds are downloaded here. You can change \
+                             this later under Downloads."
+                        ),
+
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Directory:");
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.content_dir_draft)
+                                .desired_width(430.0)
+                                .hint_text(&default_root),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.choose_content_dir(&self.content_dir_draft.clone());
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Use default").clicked() {
+                            self.content_dir_draft = default_root.clone();
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("Use this directory").strong()))
+                            .clicked()
+                        {
+                            self.choose_content_dir(&self.content_dir_draft.clone());
+                        }
+                    });
+                    if let Some(err) = self.content_dir_error.clone() {
+                        ui.add_space(4.0);
+                        ui.colored_label(Color32::from_rgb(245, 100, 100), err);
+                    }
+                });
+            // Closing the window without explicitly choosing still accepts the
+            // default/current directory, so the prompt never gets stuck.
+            if !open && self.content_dir_prompt_open {
+                let draft = if self.content_dir_draft.trim().is_empty() {
+                    default_root
+                } else {
+                    self.content_dir_draft.clone()
+                };
+                self.choose_content_dir(&draft);
+            }
+        }
         if self.state.agreement_open && !self.state.agreement.is_empty() {
             let mut open = true;
             egui::Window::new("Server Agreement")

@@ -238,7 +238,13 @@ fn handle_download(out_tx: Sender<Value>, msg: &Value) {
                     }
                     chosen = pick_engine(&version, &sf);
                 }
-                let chosen = chosen.ok_or_else(|| format!("No engine archive found for '{version}'"))?;
+                let chosen = chosen.ok_or_else(|| {
+                    if version.trim().is_empty() {
+                        "No engine archive found (BAR GitHub and SpringFiles)".to_string()
+                    } else {
+                        format!("No engine archive found for '{version}'")
+                    }
+                })?;
                 let path = download_springfiles_result(
                     &chosen,
                     &root,

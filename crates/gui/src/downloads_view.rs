@@ -495,6 +495,42 @@ impl LobbyApp {
         }
         std::thread::spawn(move || {
             let res = (|| -> Result<(String, bool, bool, Option<String>, Option<String>), String> {
+                // Static file indexes (hakora maps) first; they are cached and
+                // revalidated cheaply, then SpringFiles as fallback.
+                for idx in lobby_downloader::fileindex::FILE_INDEXES {
+                    if !idx.category.eq_ignore_ascii_case("map") {
+                        continue;
+                    }
+                    let entries = lobby_downloader::fileindex::fetch_index(
+                        &root, idx, &mut |_p| {}, Some(&cancel),
+                    )?;
+                    if let Some(entry) =
+                        lobby_downloader::fileindex::search_index(&entries, &map_name)
+                            .into_iter()
+                            .next()
+                    {
+                        let path = lobby_downloader::fileindex::download_index_entry(
+                            &root,
+                            &entry,
+                            idx,
+                            &mut |p| {
+                                let _ = tx.send(DownloadMsg::Progress {
+                                    id,
+                                    bytes: p.bytes,
+                                    total: p.total,
+                                });
+                            },
+                            Some(&cancel),
+                        )?;
+                        return Ok((
+                            format!("{} -> {} ({} index)", entry.filename, path.display(), idx.label),
+                            false,
+                            false,
+                            Some(refresh_name.clone()),
+                            None,
+                        ));
+                    }
+                }
                 let results = search_springfiles(&map_name, Some("map"))?;
                 let chosen = pick_best_map_result(&map_name, &results).ok_or_else(|| {
                     format!("No SpringFiles map found for '{map_name}'")

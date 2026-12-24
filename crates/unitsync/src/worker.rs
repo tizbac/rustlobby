@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr, CString};
-use std::io::{self, BufRead, Cursor, Read, Write};
+use std::io::{self, BufRead, Cursor, Write};
 
 use base64::Engine as _;
 use libloading::Library;
@@ -64,6 +64,84 @@ fn cstr_to_string(p: *const c_char) -> String {
         return String::new();
     }
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+/// Game archive access: plain zip archives or Rapid/SDP packages (index in
+/// `packages/*.sdp`, content gzipped in `pool/`).
+enum GameArchive {
+    Zip(zip::ZipArchive<std::fs::File>),
+    Sdp {
+        entries: Vec<(String, String)>,
+        lower: std::collections::HashMap<String, usize>,
+        root: std::path::PathBuf,
+    },
+}
+
+impl GameArchive {
+    fn names(&mut self) -> Vec<String> {
+        match self {
+            GameArchive::Zip(z) => {
+                let mut out = Vec::new();
+                for i in 0..z.len() {
+                    if let Ok(f) = z.by_index(i) {
+                        out.push(f.name().to_string());
+                    }
+                }
+                out
+            }
+            GameArchive::Sdp { entries, .. } => {
+                entries.iter().map(|(n, _)| n.clone()).collect()
+            }
+        }
+    }
+
+    fn read(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        match self {
+            GameArchive::Zip(z) => {
+                if let Ok(mut f) = z.by_name(name) {
+                    let mut buf = Vec::new();
+                    std::io::Read::read_to_end(&mut f, &mut buf)
+                        .map_err(|e| e.to_string())?;
+                    return Ok(buf);
+                }
+                let lower = name.to_lowercase();
+                for i in 0..z.len() {
+                    let n = z
+                        .by_index(i)
+                        .map(|f| f.name().to_string())
+                        .unwrap_or_default();
+                    if !n.is_empty() && n.to_lowercase() == lower {
+                        let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+                        let mut buf = Vec::new();
+                        std::io::Read::read_to_end(&mut f, &mut buf)
+                            .map_err(|e| e.to_string())?;
+                        return Ok(buf);
+                    }
+                }
+                Err(format!("file not found in archive: {name}"))
+            }
+            GameArchive::Sdp { entries, lower, root } => {
+                let idx = *lower
+                    .get(&name.to_lowercase())
+                    .ok_or_else(|| format!("file not found in package: {name}"))?;
+                let (_, md5) = &entries[idx];
+                let pool =
+                    lobby_downloader::pool_file_path(root, md5).map_err(|e| e.to_string())?;
+                let file = std::fs::File::open(&pool)
+                    .map_err(|e| format!("pool {}: {e}", pool.display()))?;
+                let mut dec = flate2::read::GzDecoder::new(file);
+                let mut buf = Vec::new();
+                std::io::Read::read_to_end(&mut dec, &mut buf)
+                    .map_err(|e| e.to_string())?;
+                Ok(buf)
+            }
+        }
+    }
+
+    fn read_text(&mut self, name: &str) -> Result<String, String> {
+        let bytes = self.read(name)?;
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    }
 }
 
 struct UnitSyncLib {
@@ -690,6 +768,140 @@ impl UnitSyncLib {
         (writable, dirs)
     }
 
+    /// Resolve a game to its primary archive path (name, then archive fallback).
+    fn resolve_archive(&self, game: &str, archive: &str) -> Result<String, String> {
+        let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
+        let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
+        let cgame = CString::new(game).map_err(|_| "invalid game name".to_string())?;
+        let mut index = unsafe { index_fn(cgame.as_ptr()) };
+        if index < 0 && !archive.is_empty() {
+            let carchive = CString::new(archive).map_err(|_| "invalid archive".to_string())?;
+            index = unsafe { index_fn(carchive.as_ptr()) };
+        }
+        if index < 0 {
+            return Err(format!("game not found: {game}"));
+        }
+        let path = cstr_to_string(unsafe { archive_fn(index) });
+        if path.is_empty() {
+            return Err(format!("game has no primary archive: {game}"));
+        }
+        Ok(path)
+    }
+
+    /// Absolute path of an archive path returned by unitsync, trying the
+    /// usual spring-root layouts (games/, root, packages/).
+    fn resolve_archive_path(&self, path: &str) -> std::path::PathBuf {
+        let full = std::path::PathBuf::from(path);
+        if full.is_absolute() {
+            return full;
+        }
+        if let (Some(nf), Some(df)) = (
+            self.get_optional::<GetDataDirCountFn>(b"GetDataDirectoryCount\0"),
+            self.get_optional::<GetDataDirByIndexFn>(b"GetDataDirectory\0"),
+        ) {
+            let n = unsafe { nf() };
+            let base = std::path::Path::new(path)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            for i in 0..n.max(0) {
+                let dir = cstr_to_string(unsafe { df(i) });
+                for cand in [
+                    std::path::Path::new(&dir).join("games").join(path),
+                    std::path::Path::new(&dir).join(path),
+                    std::path::Path::new(&dir).join("packages").join(&base),
+                ] {
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+        }
+        full
+    }
+
+    /// Open a game's primary archive as zip or Rapid/SDP package.
+    fn open_game_archive(
+        &self,
+        game: &str,
+        archive: &str,
+    ) -> Result<GameArchive, String> {
+        let path = self.resolve_archive(game, archive)?;
+        let full = self.resolve_archive_path(&path);
+        let ext = full
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if ext == "sdp" || ext == "sdpz" {
+            let entries = lobby_downloader::parse_sdp_file(&full, None)?;
+            let mut lower = std::collections::HashMap::new();
+            let mut out = Vec::with_capacity(entries.len());
+            for (i, e) in entries.iter().enumerate() {
+                lower.insert(e.filename.to_lowercase(), i);
+                out.push((e.filename.clone(), e.md5_hex()));
+            }
+            let root = full
+                .parent()
+                .and_then(|p| p.parent())
+                .or_else(|| full.parent())
+                .unwrap_or(full.as_path())
+                .to_path_buf();
+            return Ok(GameArchive::Sdp {
+                entries: out,
+                lower,
+                root,
+            });
+        }
+        let file = std::fs::File::open(&full)
+            .map_err(|e| format!("open archive {}: {e}", full.display()))?;
+        zip::ZipArchive::new(file)
+            .map(GameArchive::Zip)
+            .map_err(|e| format!("archive {}: {e}", full.display()))
+    }
+
+    /// (bytes, extension) of a unit's 3DO/DAE model.
+    fn unit_model_bytes(&self, game: &str, unit: &str) -> Result<(Vec<u8>, String), String> {
+        let mut z = self.open_game_archive(game, "")?;
+        let lower = unit.to_lowercase();
+        let candidates = [
+            format!("objects3d/{unit}.3do"),
+            format!("objects3d/{unit}.dae"),
+            format!("objects3d/{lower}.3do"),
+            format!("objects3d/{lower}.dae"),
+        ];
+        for c in &candidates {
+            if let Ok(buf) = z.read(c) {
+                let ext = std::path::Path::new(c)
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                return Ok((buf, ext));
+            }
+        }
+        // fuzzy: any objects3d entry containing the unit name
+        for n in z.names() {
+            let ln = n.to_lowercase();
+            if ln.starts_with("objects3d/")
+                && ln.contains(&lower)
+                && (ln.ends_with(".3do") || ln.ends_with(".dae"))
+            {
+                let buf = z.read(&n)?;
+                let ext = std::path::Path::new(&n)
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                return Ok((buf, ext));
+            }
+        }
+        Err(format!("no model for unit {unit}"))
+    }
+
+    /// Read one file from the game archive (case-insensitive path match).
+    fn game_file_bytes(&self, game: &str, path: &str) -> Result<Vec<u8>, String> {
+        let mut z = self.open_game_archive(game, "")?;
+        z.read(path)
+    }
+
     fn unit_browser(
         &self,
         game: &str,
@@ -750,45 +962,11 @@ impl UnitSyncLib {
             }
         }
 
-        // Enumerate unit definitions directly from the game archive: modern
-        // Spring mods ship `units/<name>.lua`, and unitsync's ProcessUnits()
-        // yields nothing for mods whose defs.lua root is not a plain table.
-        // unitsync returns the archive path relative to its data directories;
-        // resolve it so the zip can be opened directly.
-        let mut archive_full = std::path::PathBuf::from(&archive_path);
-        if !archive_full.is_absolute() {
-            if let (Some(nf), Some(df)) = (
-                self.get_optional::<GetDataDirCountFn>(b"GetDataDirectoryCount\0"),
-                self.get_optional::<GetDataDirByIndexFn>(b"GetDataDirectory\0"),
-            ) {
-                let n = unsafe { nf() };
-                for i in 0..n.max(0) {
-                    let dir = cstr_to_string(unsafe { df(i) });
-                    for cand in [
-                        std::path::Path::new(&dir).join("games").join(&archive_path),
-                        std::path::Path::new(&dir).join(&archive_path),
-                    ] {
-                        if cand.is_file() {
-                            archive_full = cand;
-                            break;
-                        }
-                    }
-                    if archive_full.is_absolute() {
-                        break;
-                    }
-                }
-            }
-        }
-        let file = std::fs::File::open(&archive_full)
-            .map_err(|e| format!("open archive {}: {e}", archive_full.display()))?;
-        let mut zip = zip::ZipArchive::new(file)
-            .map_err(|e| format!("archive {}: {e}", archive_path))?;
-        let mut names: Vec<(String, String)> = Vec::new();
-        for i in 0..zip.len() {
-            let n = match zip.by_index(i) {
-                Ok(f) => f.name().to_string(),
-                Err(_) => continue,
-            };
+        // Enumerate unit definitions directly from the game archive (zip or
+        // Rapid/SDP package): modern Spring mods ship `units/<name>.lua`.
+        let mut archive = self.open_game_archive(game, archive)?;
+        let mut names: Vec<String> = Vec::new();
+        for n in archive.names() {
             let Some(rest) = n.strip_prefix("units/") else {
                 continue;
             };
@@ -798,33 +976,15 @@ impl UnitSyncLib {
             if stripped.contains('/') || stripped.contains('\\') || stripped.is_empty() {
                 continue;
             }
-            names.push((stripped.to_string(), n));
+            names.push(stripped.to_string());
         }
         names.sort();
-        // Lowercase index for case-insensitive icon lookup.
-        let mut lower_index: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-        for i in 0..zip.len() {
-            let n = match zip.by_index(i) {
-                Ok(f) => f.name().to_string(),
-                Err(_) => continue,
-            };
-            lower_index.insert(n.to_lowercase(), n);
-        }
         let mut raws: Vec<(unitdefs::UnitRaw, Option<String>)> =
             Vec::with_capacity(names.len());
-        for (idx, (unit, entry)) in names.iter().enumerate() {
+        for (idx, unit) in names.iter().enumerate() {
             progress(idx + 1, names.len());
-            let text = {
-                let mut zf = match zip.by_name(entry) {
-                    Ok(f) => f,
-                    Err(_) => continue,
-                };
-                let mut t = String::new();
-                if zf.read_to_string(&mut t).is_err() {
-                    continue;
-                }
-                t
+            let Ok(text) = archive.read_text(&format!("units/{unit}.lua")) else {
+                continue;
             };
             let lower = unit.to_lowercase();
             let icon = ["unitpics/{l}.dds", "unitpics/{l}.tga", "unitpics/{l}.png", "unitpics/{u}.DDS"]
@@ -833,10 +993,7 @@ impl UnitSyncLib {
                     let path = tpl
                         .replace("{l}", &lower)
                         .replace("{u}", unit.as_str());
-                    let key = lower_index.get(&path.to_lowercase())?;
-                    let mut f = zip.by_name(key).ok()?;
-                    let mut bytes = Vec::new();
-                    f.read_to_end(&mut bytes).ok()?;
+                    let bytes = archive.read(&path).ok()?;
                     let img = image::load_from_memory(&bytes).ok()?;
                     let rgba = img.to_rgba8();
                     let mut png = Vec::new();
@@ -875,26 +1032,20 @@ impl UnitSyncLib {
         }
         // TA-style mods (Tech Annihilation) define morphs in
         // `luarules/configs/morph_defs*.lua` instead of the unit definitions.
-        let morph_files: Vec<String> = (0..zip.len())
-            .filter_map(|i| {
-                let n = zip.by_index(i).ok()?.name().to_string();
+        let morph_files: Vec<String> = archive
+            .names()
+            .into_iter()
+            .filter(|n| {
                 let lower = n.to_lowercase();
-                if lower.starts_with("luarules/configs/") && lower.contains("morph") && lower.ends_with(".lua") {
-                    Some(n)
-                } else {
-                    None
-                }
+                lower.starts_with("luarules/configs/")
+                    && lower.contains("morph")
+                    && lower.ends_with(".lua")
             })
             .collect();
         for mf in &morph_files {
-            let mut zf = match zip.by_name(mf) {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-            let mut text = String::new();
-            if zf.read_to_string(&mut text).is_err() {
+            let Ok(text) = archive.read_text(mf) else {
                 continue;
-            }
+            };
             for (unit, targets) in unitdefs::parse_morph_defs(&text).unwrap_or_default() {
                 for (raw, _) in raws.iter_mut() {
                     if raw.name == unit {
@@ -1051,6 +1202,22 @@ impl Worker {
             WorkerOp::GameInfo { name } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.game_info(&name)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::UnitModel { game, unit } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                let bytes = lib.unit_model_bytes(&game, unit.as_str())?;
+                Ok(json!({
+                    "ext": bytes.1,
+                    "bytes": base64::engine::general_purpose::STANDARD.encode(&bytes.0),
+                }))
+            }
+            WorkerOp::GameFiles { game, paths } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                let mut out = Vec::with_capacity(paths.len());
+                for path in &paths {
+                    out.push(lib.game_file_bytes(&game, path).ok());
+                }
+                Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)
             }
             WorkerOp::UnitBrowser { game, archive, cache_dir } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;

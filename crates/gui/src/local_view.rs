@@ -38,13 +38,94 @@ impl LobbyApp {
     /// Ask the unitsync worker for the selected map's detailed info.
     fn request_map_info(&mut self, name: &str) {
         let name = name.trim();
-        if name.is_empty() || !self.usync.loaded {
+        if name.is_empty() {
             return;
         }
-        if self.local.map_infos.contains_key(&crate::app::map_key(name)) {
+        let key = crate::app::map_key(name);
+        // Prefer the on-disk metadata cache (settings dir).
+        if let Some(info) = crate::app::map_cache_info(&key) {
+            self.local.map_infos.insert(key, info);
+            return;
+        }
+        if !self.usync.loaded {
+            return;
+        }
+        if self.local.map_infos.contains_key(&key) {
             return;
         }
         self.unitsync.map_info(name);
+    }
+
+    /// Load a map preview from the on-disk cache when possible, otherwise ask
+    /// UnitSync for it.
+    fn ensure_map_preview(&mut self, ui: &egui::Ui, name: &str) {
+        let key = crate::app::map_key(name);
+        if self.map_previews.contains_key(&key) {
+            return;
+        }
+        if let Some(bytes) = crate::app::map_cache_png("minimap", &key) {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                let texture = ui.ctx().load_texture(
+                    format!("map_preview_{key}"),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                );
+                let aspect = self
+                    .local
+                    .map_infos
+                    .get(&key)
+                    .map(|i| {
+                        if i.width > 0 && i.height > 0 {
+                            i.width as f32 / i.height as f32
+                        } else {
+                            1.0
+                        }
+                    })
+                    .unwrap_or(1.0);
+                self.map_previews
+                    .insert(key, crate::app::MapPreviewTex { texture, aspect });
+                return;
+            }
+        }
+        self.request_map_preview(name);
+    }
+
+    /// Load the metal layer from cache when possible.
+    fn ensure_map_metal(&mut self, ui: &egui::Ui, name: &str) {
+        let key = crate::app::map_key(name);
+        if self.map_layers.contains_key(&(key.clone(), "metal".to_string())) {
+            return;
+        }
+        if let Some(bytes) = crate::app::map_cache_png("metal", &key) {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                let texture = ui.ctx().load_texture(
+                    format!("map_layer_{key}_metal"),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                );
+                let aspect = if rgba.height() > 0 {
+                    rgba.width() as f32 / rgba.height() as f32
+                } else {
+                    1.0
+                };
+                self.map_layers.insert(
+                    (key.clone(), "metal".to_string()),
+                    crate::app::MapPreviewTex { texture, aspect },
+                );
+                return;
+            }
+        }
+        self.request_map_layer(name, "metal");
     }
 
     /// Start loading unit-browser data for the selected game (cached on disk
@@ -74,7 +155,9 @@ impl LobbyApp {
             .unwrap_or_default();
         self.local.units_loading = true;
         self.local.unit_progress = Some((0, 0));
-        self.local.units_game = game;
+        self.local.units_game = game.clone();
+        self.local.sides.clear();
+        self.unitsync.list_sides(game);
         self.unitsync
             .unit_browser(self.local.game.clone(), archive, cache_dir);
     }
@@ -208,7 +291,7 @@ impl LobbyApp {
         // Request previews for the first visible maps only; each preview makes
         // the worker LZMA-decode the map archive, so don't queue hundreds.
         for m in self.local_maps_visible(8) {
-            self.request_map_preview(&m);
+            self.ensure_map_preview(ui, &m);
         }
         if let Some(sel) = self.local.map_selected.clone() {
             self.request_map_info(&sel);
@@ -351,7 +434,7 @@ impl LobbyApp {
             }
             ui.add_space(10.0);
             // Metal layer.
-            self.request_map_layer(name, "metal");
+            self.ensure_map_metal(ui, name);
             let metal = self.map_layer_texture(name, "metal").cloned();
             let (metal_rect, _) = ui.allocate_exact_size(egui::vec2(140.0, 140.0), egui::Sense::hover());
             let mp = ui.painter_at(metal_rect);
@@ -436,6 +519,28 @@ impl LobbyApp {
             .map(|(i, _)| i)
             .collect();
 
+        // Selected unit (owned clone) for the right-hand detail panel.
+        let sel: Option<String> = self.local.unit_selected.clone();
+        let sel_unit: Option<lobby_unitsync::UnitInfo> = sel
+            .as_deref()
+            .and_then(|s| self.local.units.iter().find(|u| u.name == s).cloned());
+        if let Some(u) = &sel_unit {
+            if self.local.model_unit.as_deref() != Some(u.name.as_str())
+                && self.local.model.is_none()
+            {
+                crate::app::start_unit_model(self, &u.name);
+            }
+        }
+
+        egui::Panel::right("unit_detail_panel")
+            .resizable(false)
+            .default_size(330.0)
+            .min_size(260.0)
+            .max_size(460.0)
+            .show(ui, |ui| {
+                self.local_unit_detail(ui, sel_unit.as_ref());
+            });
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("local_units_scroll")
@@ -451,7 +556,8 @@ impl LobbyApp {
                         ui.end_row();
                         for i in units.iter().take(500) {
                             let u = &self.local.units[*i];
-                            let selected = self.local.unit_selected.as_deref() == Some(u.name.as_str());
+                            let selected =
+                                self.local.unit_selected.as_deref() == Some(u.name.as_str());
                             if let Some(icon) = self.unit_icon_texture(&u.name) {
                                 ui.add(
                                     egui::Image::new(&icon)
@@ -464,12 +570,11 @@ impl LobbyApp {
                                 );
                             }
                             let label_resp = ui.label(
-                                RichText::new(&u.human)
-                                    .color(if selected {
-                                        Color32::from_rgb(120, 210, 140)
-                                    } else {
-                                        Color32::from_rgb(220, 226, 236)
-                                    }),
+                                RichText::new(&u.human).color(if selected {
+                                    Color32::from_rgb(120, 210, 140)
+                                } else {
+                                    Color32::from_rgb(220, 226, 236)
+                                }),
                             );
                             ui.label(u.health.round().to_string());
                             ui.label(if u.dps > 0.0 {
@@ -482,132 +587,135 @@ impl LobbyApp {
                             } else {
                                 u.builders.join(", ")
                             };
-                            ui.label(
-                                RichText::new(builders).size(10.0),
-                            )
-                            .on_hover_text(&u.builders.join("\n"));
+                            ui.label(RichText::new(builders).size(10.0))
+                                .on_hover_text(&u.builders.join("\n"));
                             ui.label(RichText::new(&u.category).size(10.0).weak());
                             if label_resp.clicked() {
-                                self.local.unit_selected = Some(u.name.clone());
+                                let uname = u.name.clone();
+                                self.local.unit_selected = Some(uname.clone());
+                                crate::app::start_unit_model(self, &uname);
                             }
                             ui.end_row();
                         }
                     });
             });
+    }
 
-        if let Some(sel) = self.local.unit_selected.clone() {
-            ui.add_space(6.0);
-            ui.separator();
-            if let Some(u) = self.local.units.iter().find(|u| u.name == sel) {
-                ui.horizontal_top(|ui| {
-                    if let Some(icon) = self.unit_icon_texture(&u.name) {
-                        ui.add(egui::Image::new(&icon).fit_to_exact_size(egui::vec2(64.0, 64.0)));
-                    }
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&u.human).strong().size(15.0));
-                        ui.label(format!("Internal name: {}", u.name));
-                        ui.label(format!("Health: {}", u.health.round()));
-                        ui.label(if u.dps > 0.0 {
-                            format!("DPS: {:.1}", u.dps)
-                        } else {
-                            "DPS: -".to_string()
-                        });
-                        ui.label(format!(
-                            "Cost: {} energy / {} metal ({} ticks)",
-                            u.build_energy.round(),
-                            u.build_metal.round(),
-                            u.build_time.round()
-                        ));
-                        ui.label(format!("Footprint: {}×{}", u.footprintx, u.footprintz));
-                        if u.builder {
-                            ui.label("Can build other units.");
-                        }
-                    });
-                    ui.add_space(12.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Weapons").strong());
-                        if u.weapons.is_empty() {
-                            ui.label(RichText::new("none").weak());
-                        }
-                        for w in &u.weapons {
-                            ui.label(format!(
-                                "{}: {} dmg / {} s",
-                                w.name, w.damage, w.reloadtime
-                            ));
-                        }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Built by").strong());
-                        ui.label(RichText::new(if u.builders.is_empty() {
-                            "none".to_string()
-                        } else {
-                            u.builders.join(", ")
-                        }));
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Builds").strong());
-                        ui.label(RichText::new(if u.build_options.is_empty() {
-                            "none".to_string()
-                        } else {
-                            u.build_options.join(", ")
-                        }));
-                    });
+    /// Right-hand unit detail panel: stats, 3D model preview, weapons,
+    /// builders and build options.
+    fn local_unit_detail(
+        &mut self,
+        ui: &mut egui::Ui,
+        u: Option<&lobby_unitsync::UnitInfo>,
+    ) {
+        let Some(u) = u else {
+            ui.label(
+                RichText::new("Select a unit to see its stats and a 3D preview.")
+                    .weak(),
+            );
+            return;
+        };
+        ui.heading(RichText::new(&u.human).strong());
+        ui.label(RichText::new(&u.name).weak());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if let Some(icon) = self.unit_icon_texture(&u.name) {
+                ui.add(egui::Image::new(&icon).fit_to_exact_size(egui::vec2(32.0, 32.0)));
+            }
+            ui.vertical(|ui| {
+                ui.label(format!("Health: {}", u.health.round()));
+                ui.label(if u.dps > 0.0 {
+                    format!("DPS: {:.1}", u.dps)
+                } else {
+                    "DPS: -".to_string()
                 });
+                ui.label(format!(
+                    "Cost: {}E / {}M",
+                    u.build_energy.round(),
+                    u.build_metal.round()
+                ));
+            });
+        });
+        ui.add_space(6.0);
+        // 3D model preview (3DO/DAE): drag to rotate, wheel to zoom.
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(120.0), 220.0),
+            egui::Sense::drag(),
+        );
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            self.local.model_yaw += d.x * 0.01;
+            self.local.model_pitch =
+                (self.local.model_pitch + d.y * 0.01).clamp(-1.4, 1.4);
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.01 {
+                self.local.model_zoom =
+                    (self.local.model_zoom * (1.0 + scroll * 0.0015)).clamp(0.3, 4.0);
             }
         }
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            rect,
+            5.0,
+            Color32::from_rgb(12, 16, 24),
+            egui::Stroke::new(1.0, Color32::from_rgb(55, 66, 88)),
+            egui::StrokeKind::Inside,
+        );
+        if let Some(mesh) = &self.local.model {
+            crate::model_view::draw_mesh(
+                &painter,
+                rect,
+                mesh,
+                self.local.model_atlas.as_ref(),
+                self.local.model_yaw,
+                self.local.model_pitch,
+                self.local.model_zoom,
+            );
+        } else if self.local.model_loading {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Loading 3D model…",
+                egui::FontId::proportional(11.0),
+                Color32::from_rgb(150, 165, 190),
+            );
+        } else if let Some(err) = &self.local.model_error {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                err,
+                egui::FontId::proportional(10.0),
+                Color32::from_rgb(240, 140, 140),
+            );
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Weapons").strong());
+        if u.weapons.is_empty() {
+            ui.label(RichText::new("none").weak());
+        }
+        for w in &u.weapons {
+            ui.label(format!(
+                "{}: {} dmg / {} s",
+                w.name, w.damage, w.reloadtime
+            ));
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("Built by").strong());
+        ui.label(RichText::new(if u.builders.is_empty() {
+            "none".to_string()
+        } else {
+            u.builders.join(", ")
+        }));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Builds").strong());
+        ui.label(RichText::new(if u.build_options.is_empty() {
+            "none".to_string()
+        } else {
+            u.build_options.join(", ")
+        }));
     }
-
-    /// Launch Spring directly with the selected map/game (single player).
-    pub fn launch_local(&mut self) {
-        let map = self.local.map_selected.clone().unwrap_or_default();
-        let game = self.local.game.clone();
-        if map.is_empty() || game.is_empty() {
-            self.show_toast("Pick a map and a game first");
-            return;
-        }
-        let script = match build_local_script(&map, &game, "Player", "0") {
-            Ok(s) => s,
-            Err(e) => {
-                self.show_toast(e);
-                return;
-            }
-        };
-        let root = PathBuf::from(&self.downloads.root);
-        let script_path = match write_script(&root, &script) {
-            Ok(p) => p,
-            Err(e) => {
-                self.show_toast(format!("Could not write start script: {e}"));
-                return;
-            }
-        };
-        let engines = self.usync.engines.clone();
-        let engine = engines
-            .iter()
-            .find(|e| e.version == self.local.engine)
-            .or_else(|| engines.first());
-        let exe = engine
-            .and_then(|e| e.executable_path.clone().or_else(|| e.headless_path.clone()));
-        let Some(exe) = exe else {
-            self.show_toast("No engine installed; download one first");
-            return;
-        };
-        let spec = LaunchSpec {
-            executable: PathBuf::from(exe),
-            args: vec![script_path.to_string_lossy().into_owned()],
-            working_dir: root.clone(),
-            log_file: root.join("rustlobby-spring.log"),
-        };
-        match spawn_detached(&spec) {
-            Ok(game) => {
-                let pid = game.child.id();
-                self.game_pid = Some(pid);
-                self.state
-                    .log_console(format!("launched local game pid {pid} ({} {})", spec.executable.display(), map));
-                self.show_toast(format!("Local game started (pid {pid})"));
-            }
-            Err(e) => self.show_toast(format!("Failed to launch: {e}")),
-        }
-    }
-
 
     fn scan_replays(&mut self) {
         if self.local.replays_scanning || self.local.replay_scan_rx.is_some() {
@@ -668,6 +776,58 @@ impl LobbyApp {
             Err(e) => self.show_toast(format!("Failed to launch replay: {e}")),
         }
     }
+
+    pub fn launch_local(&mut self) {
+        let map = self.local.map_selected.clone().unwrap_or_default();
+        let game = self.local.game.clone();
+        if map.is_empty() || game.is_empty() {
+            self.show_toast("Pick a map and a game first");
+            return;
+        }
+        let script = match build_local_script(&map, &game, "Player", "0") {
+            Ok(s) => s,
+            Err(e) => {
+                self.show_toast(e);
+                return;
+            }
+        };
+        let root = PathBuf::from(&self.downloads.root);
+        let script_path = match write_script(&root, &script) {
+            Ok(p) => p,
+            Err(e) => {
+                self.show_toast(format!("Could not write start script: {e}"));
+                return;
+            }
+        };
+        let engines = self.usync.engines.clone();
+        let engine = engines
+            .iter()
+            .find(|e| e.version == self.local.engine)
+            .or_else(|| engines.first());
+        let exe = engine
+            .and_then(|e| e.executable_path.clone().or_else(|| e.headless_path.clone()));
+        let Some(exe) = exe else {
+            self.show_toast("No engine installed; download one first");
+            return;
+        };
+        let spec = LaunchSpec {
+            executable: PathBuf::from(exe),
+            args: vec![script_path.to_string_lossy().into_owned()],
+            working_dir: root.clone(),
+            log_file: root.join("rustlobby-spring.log"),
+        };
+        match spawn_detached(&spec) {
+            Ok(game) => {
+                let pid = game.child.id();
+                self.game_pid = Some(pid);
+                self.state
+                    .log_console(format!("launched local game pid {pid} ({} {})", spec.executable.display(), map));
+                self.show_toast(format!("Local game started (pid {pid})"));
+            }
+            Err(e) => self.show_toast(format!("Failed to launch: {e}")),
+        }
+    }
+
 
     fn local_replays_tab(&mut self, ui: &mut egui::Ui) {
         self.scan_replays();
@@ -799,8 +959,8 @@ impl LobbyApp {
         for col in cols.iter_mut() {
             col.sort_by_key(|&i| units[i].name.clone());
         }
-        const COL_W: f32 = 170.0;
-        const ROW_H: f32 = 64.0;
+        const COL_W: f32 = 190.0;
+        const ROW_H: f32 = 68.0;
         let mut pos: Vec<(f32, f32)> = vec![(0.0, 0.0); units.len()];
         for (d, col) in cols.iter().enumerate() {
             let x = d as f32 * COL_W;
@@ -920,13 +1080,23 @@ impl LobbyApp {
             } else {
                 painter.rect_filled(box_rect, 3.0, Color32::from_rgb(30, 36, 48));
             }
-            painter.text(
-                sp + egui::vec2(0.0, node_w * 0.5 + 2.0),
-                egui::Align2::CENTER_TOP,
-                &u.name,
-                egui::FontId::proportional(9.0 * self.local.tech_zoom.max(0.8)),
-                Color32::from_rgb(200, 208, 220),
-            );
+            // Names only when zoomed in enough, truncated, to avoid overlap.
+            if self.local.tech_zoom >= 0.55 {
+                let name = if u.name.chars().count() > 18 {
+                    let mut s: String = u.name.chars().take(18).collect();
+                    s.push('…');
+                    s
+                } else {
+                    u.name.clone()
+                };
+                painter.text(
+                    sp + egui::vec2(0.0, node_w * 0.5 + 2.0),
+                    egui::Align2::CENTER_TOP,
+                    name,
+                    egui::FontId::proportional(9.0 * self.local.tech_zoom.max(0.8)),
+                    Color32::from_rgb(200, 208, 220),
+                );
+            }
             if let Some(ptr) = pointer {
                 if box_rect.contains(ptr) {
                     hover = Some(i);

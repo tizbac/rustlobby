@@ -18,4 +18,5 @@ pub mod settings;
 pub mod sound;
 pub mod unitsync_view;
 mod local_view;
+mod model_view;
 pub mod util;

@@ -101,7 +101,9 @@ fn main() {
                     layer.height,
                     layer.raw16_b64.is_some()
                 ),
-                UnitsyncEvent::Sides(sides) => println!("Sides: {:?}", sides),
+                UnitsyncEvent::Sides { game, sides } => {
+                    println!("Sides {game}: {:?}", sides)
+                }
                 UnitsyncEvent::SidePictures(pics) => {
                     println!("SidePictures: {}", pics.len())
                 }

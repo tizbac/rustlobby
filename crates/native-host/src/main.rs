@@ -172,6 +172,29 @@ fn handle_download(out_tx: Sender<Value>, msg: &Value) {
         "download_map" => {
             let map = msg.get("map").and_then(|v| v.as_str()).unwrap_or("").to_string();
             spawn_download(out_tx, id, move |_tx, id, progress| {
+                // Static file indexes (hakora maps) first, SpringFiles fallback.
+                for idx in lobby_downloader::fileindex::FILE_INDEXES {
+                    if !idx.category.eq_ignore_ascii_case("map") {
+                        continue;
+                    }
+                    let entries =
+                        lobby_downloader::fileindex::fetch_index(&root, idx, &mut |p| progress(progress_msg(id, p.bytes, p.total)), None)?;
+                    if let Some(entry) =
+                        lobby_downloader::fileindex::search_index(&entries, &map)
+                            .into_iter()
+                            .next()
+                    {
+                        let path = lobby_downloader::fileindex::download_index_entry(
+                            &root, &entry, idx,
+                            &mut |p| progress(progress_msg(id, p.bytes, p.total)),
+                            None,
+                        )?;
+                        return Ok(json!({
+                            "message": format!("{} -> {} ({} index)", entry.filename, path.display(), idx.label),
+                            "refresh_map": map,
+                        }));
+                    }
+                }
                 let results = search_springfiles(&map, Some("map"))?;
                 let chosen = pick_best_map(&map, &results)
                     .ok_or_else(|| format!("No SpringFiles map found for '{map}'"))?;

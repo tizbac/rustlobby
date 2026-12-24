@@ -369,8 +369,27 @@ impl LobbyApp {
                 if let Some(e) = s("engine") {
                     self.local.engine = e;
                 }
+                if let Some(u) = s("unit") {
+                    self.local.unit_selected = Some(u.clone());
+                    crate::app::start_unit_model(self, &u);
+                }
                 Ok(serde_json::json!({"ok": true}))
             }
+            "preload_previews" => {
+                let maps: Vec<String> = self.usync.maps.iter().map(|m| m.name.clone()).collect();
+                let count = maps.len();
+                for m in maps {
+                    self.request_map_preview(&m);
+                }
+                Ok(serde_json::json!({"ok": true, "maps": count}))
+            }
+            "unit_model_state" => Ok(serde_json::json!({
+                "ok": true,
+                "unit": self.local.model_unit,
+                "loaded": self.local.model.is_some(),
+                "loading": self.local.model_loading,
+                "error": self.local.model_error,
+            })),
             "download_engine" => {
                 let version = s("version").unwrap_or_default();
                 self.start_engine_download(version, false);
@@ -614,6 +633,14 @@ impl LobbyApp {
             "battle_sides": self.battle_sides,
             "battle_side_pictures": self.battle_side_pictures.keys().cloned().collect::<Vec<_>>(),
             "game_installed": game_installed,
+            "local_units": self
+                .local
+                .units
+                .iter()
+                .take(60)
+                .map(|u| u.name.clone())
+                .collect::<Vec<_>>(),
+            "local_selected_unit": self.local.unit_selected.clone(),
             "usync": {
                 "loaded": self.usync.loaded,
                 "loading": self.usync.loading,

@@ -26,6 +26,7 @@ use serde_json::Value;
 pub mod engines;
 #[cfg(target_arch = "wasm32")]
 mod engines_wasm;
+pub mod model3do;
 pub mod unitdefs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod worker;
@@ -156,6 +157,10 @@ pub enum WorkerOp {
     /// Full unit browser data for a game (definitions, icons, builders),
     /// cached on disk per game checksum.
     UnitBrowser { game: String, archive: String, cache_dir: String },
+    /// Raw bytes of a unit's 3DO/DAE model (objects3d/<unit>.*).
+    UnitModel { game: String, unit: String },
+    /// Raw bytes of several game archive files (textures etc.), by path.
+    GameFiles { game: String, paths: Vec<String> },
     RefreshMap { name: String },
     RefreshGame { name: String },
 }
@@ -221,11 +226,15 @@ pub enum UnitsyncEvent {
     MapPreview(MapPreview),
     MapLayer(MapLayer),
     GameInfo(GameInfo),
-    Sides(Vec<String>),
+    Sides { game: String, sides: Vec<String> },
     SidePictures(Vec<SidePicture>),
     /// Progress of the unit browser data load (0..=total).
     UnitProgress { game: String, done: usize, total: usize },
     Units { game: String, units: Vec<UnitInfo> },
+    /// 3DO/DAE model bytes (base64) + extension for a unit.
+    UnitModel { game: String, unit: String, ext: String, bytes: String },
+    /// Game archive file bytes (base64), aligned with the requested paths.
+    GameFiles { files: Vec<Option<String>> },
     RefreshedMap(MapEntry),
     RefreshedGame(GameEntry),
     Pong,
@@ -378,6 +387,18 @@ impl UnitsyncClient {
     pub fn list_side_pictures(&self, game: impl Into<String>) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListSidePictures {
             game: game.into(),
+        }));
+    }
+    pub fn unit_model(&self, game: impl Into<String>, unit: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::UnitModel {
+            game: game.into(),
+            unit: unit.into(),
+        }));
+    }
+    pub fn game_files(&self, game: impl Into<String>, paths: Vec<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::GameFiles {
+            game: game.into(),
+            paths,
         }));
     }
     pub fn unit_browser(
@@ -969,9 +990,12 @@ fn handle_response(
                 });
             }
         },
-        WorkerOp::ListSides { .. } => match serde_json::from_value::<Vec<String>>(resp.result) {
+        WorkerOp::ListSides { game, .. } => match serde_json::from_value::<Vec<String>>(resp.result) {
             Ok(sides) => {
-                let _ = evt.send(UnitsyncEvent::Sides(sides));
+                let _ = evt.send(UnitsyncEvent::Sides {
+                    game: game.clone(),
+                    sides,
+                });
             }
             Err(e) => {
                 let _ = evt.send(UnitsyncEvent::Error {
@@ -988,6 +1012,37 @@ fn handle_response(
                 Err(e) => {
                     let _ = evt.send(UnitsyncEvent::Error {
                         op: "list_side_pictures".into(),
+                        message: format!("invalid response: {e}"),
+                    });
+                }
+            }
+        }
+        WorkerOp::UnitModel { game, unit } => {
+            match serde_json::from_value::<serde_json::Value>(resp.result) {
+                Ok(v) => {
+                    let _ = evt.send(UnitsyncEvent::UnitModel {
+                        game: game.clone(),
+                        unit: unit.clone(),
+                        ext: v.get("ext").and_then(|b| b.as_str()).unwrap_or("").to_string(),
+                        bytes: v.get("bytes").and_then(|b| b.as_str()).unwrap_or("").to_string(),
+                    });
+                }
+                Err(e) => {
+                    let _ = evt.send(UnitsyncEvent::Error {
+                        op: "unit_model".into(),
+                        message: format!("invalid response: {e}"),
+                    });
+                }
+            }
+        }
+        WorkerOp::GameFiles { .. } => {
+            match serde_json::from_value::<Vec<Option<String>>>(resp.result) {
+                Ok(files) => {
+                    let _ = evt.send(UnitsyncEvent::GameFiles { files });
+                }
+                Err(e) => {
+                    let _ = evt.send(UnitsyncEvent::Error {
+                        op: "game_files".into(),
                         message: format!("invalid response: {e}"),
                     });
                 }
@@ -1049,6 +1104,8 @@ fn op_name(op: &WorkerOp) -> &'static str {
         WorkerOp::ListSides { .. } => "list_sides",
         WorkerOp::ListSidePictures { .. } => "list_side_pictures",
         WorkerOp::UnitBrowser { .. } => "unit_browser",
+        WorkerOp::UnitModel { .. } => "unit_model",
+        WorkerOp::GameFiles { .. } => "game_files",
         WorkerOp::RefreshMap { .. } => "refresh_map",
         WorkerOp::RefreshGame { .. } => "refresh_game",
     }

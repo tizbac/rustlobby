@@ -71,6 +71,17 @@ pub struct LocalBrowserUi {
     pub tech_zoom: f32,
     pub tech_hover: Option<String>,
     pub tech_fitted: bool,
+    /// 3D unit model viewer state.
+    pub model_unit: Option<String>,
+    pub model: Option<lobby_unitsync::model3do::Mesh3d>,
+    pub model_atlas: Option<crate::model_view::Atlas>,
+    pub model_loading: bool,
+    pub model_error: Option<String>,
+    pub model_yaw: f32,
+    pub model_pitch: f32,
+    pub model_zoom: f32,
+    pub model_req: Vec<(String, String)>,
+    pub sides: Vec<String>,
 }
 
 impl Default for LocalBrowserUi {
@@ -96,6 +107,16 @@ impl Default for LocalBrowserUi {
             tech_zoom: 1.0,
             tech_hover: None,
             tech_fitted: false,
+            model_unit: None,
+            model: None,
+            model_atlas: None,
+            model_loading: false,
+            model_error: None,
+            model_yaw: 0.6,
+            model_pitch: 0.5,
+            model_zoom: 1.0,
+            model_req: Vec::new(),
+            sides: Vec::new(),
         }
     }
 }
@@ -1332,6 +1353,7 @@ impl LobbyApp {
             }
             UnitsyncEvent::MapInfo(info) => {
                 self.local.map_infos.insert(info.name.clone(), info.clone());
+                write_map_cache_info(&map_key(&info.name), &info);
                 if let Some(entry) = self
                     .usync
                     .maps
@@ -1387,6 +1409,10 @@ impl LobbyApp {
                 self.map_preview_pending.retain(|k| k != &key);
                 match decode_map_preview(&preview) {
                     Ok(image) => {
+                        let png = color_image_to_png(&image);
+                        if !png.is_empty() {
+                            write_map_cache_png("minimap", &key, &png);
+                        }
                         let texture = ctx.load_texture(
                             format!("map_preview_{key}"),
                             image,
@@ -1413,11 +1439,19 @@ impl LobbyApp {
                 self.map_layers_pending.retain(|k| k != &key);
                 match decode_rgb565(&layer.rgb565_b64, layer.width, layer.height) {
                     Ok(image) => {
+                        let png = if layer.kind == "metal" {
+                            color_image_to_png(&image)
+                        } else {
+                            Vec::new()
+                        };
                         let texture = ctx.load_texture(
                             format!("map_layer_{mkey}_{}", layer.kind),
                             image,
                             egui::TextureOptions::LINEAR,
                         );
+                        if !png.is_empty() {
+                            write_map_cache_png("metal", &mkey, &png);
+                        }
                         let aspect = if layer.height > 0 {
                             layer.width as f32 / layer.height as f32
                         } else {
@@ -1458,8 +1492,13 @@ impl LobbyApp {
                     }
                 }
             }
-            UnitsyncEvent::Sides(sides) => {
-                self.battle_sides = sides;
+            UnitsyncEvent::Sides { game, sides } => {
+                if self.local.units_game == game {
+                    self.local.sides = sides.clone();
+                }
+                if self.state.current_battle_info().map(|i| i.mod_name.as_str()) == Some(game.as_str()) {
+                    self.battle_sides = sides;
+                }
                 self.state.log_console(format!(
                     "loaded {} sides for battle game",
                     self.battle_sides.len()
@@ -1495,6 +1534,7 @@ impl LobbyApp {
             }
             UnitsyncEvent::RefreshedMap(entry) => {
                 let key = map_key(&entry.name);
+                clear_map_cache(&key);
                 if let Some(existing) = self.usync.maps.iter_mut().find(|m| {
                     map_key(&m.name) == key
                         || (!entry.archive.is_empty()
@@ -1585,6 +1625,105 @@ impl LobbyApp {
                 if self.local.units_game == game {
                     self.local.unit_progress = Some((done, total));
                 }
+            }
+            UnitsyncEvent::UnitModel { game, unit, ext, bytes } => {
+                let _ = game;
+                if self.local.model_unit.as_deref() != Some(unit.as_str()) {
+                    return;
+                }
+                let Ok(raw) = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    bytes.as_bytes(),
+                ) else {
+                    self.local.model_loading = false;
+                    self.local.model_error = Some("invalid model bytes".into());
+                    return;
+                };
+                let parsed = if ext == "dae" {
+                    lobby_unitsync::model3do::parse_dae(&raw)
+                } else {
+                    lobby_unitsync::model3do::parse_3do(&raw)
+                        .map(|p| lobby_unitsync::model3do::pieces_to_mesh(&p))
+                };
+                match parsed {
+                    Ok(mesh) => {
+                        let mut names: Vec<String> = Vec::new();
+                        for t in &mesh.tris {
+                            if !t.texture.is_empty() && !names.contains(&t.texture) {
+                                names.push(t.texture.clone());
+                            }
+                        }
+                        names.truncate(6);
+                        self.local.model = Some(mesh);
+                        self.local.model_atlas = None;
+                        if names.is_empty() {
+                            self.local.model_loading = false;
+                            self.local.model_error = None;
+                            self.local.model_req.clear();
+                        } else {
+                            self.local.model_loading = true;
+                            let mut paths: Vec<String> = Vec::new();
+                            let mut req: Vec<(String, String)> = Vec::new();
+                            for n in &names {
+                                for cand in model_texture_candidates(n) {
+                                    if paths.len() >= 10 {
+                                        break;
+                                    }
+                                    paths.push(cand.clone());
+                                    req.push((n.clone(), cand));
+                                }
+                            }
+                            self.local.model_req = req;
+                            self.unitsync.game_files(self.local.game.clone(), paths);
+                        }
+                    }
+                    Err(e) => {
+                        self.local.model = None;
+                        self.local.model_loading = false;
+                        self.local.model_error = Some(e);
+                    }
+                }
+            }
+            UnitsyncEvent::GameFiles { files } => {
+                if self.local.model_req.is_empty() {
+                    return;
+                }
+                let mut images: Vec<(String, egui::ColorImage)> = Vec::new();
+                let mut seen: std::collections::HashSet<String> = Default::default();
+                for (i, f) in files.iter().enumerate() {
+                    let Some(b64) = f else { continue };
+                    let Ok(raw) = base64::Engine::decode(
+                        &base64::engine::general_purpose::STANDARD,
+                        b64.as_bytes(),
+                    ) else {
+                        continue;
+                    };
+                    let Ok(img) = image::load_from_memory(&raw) else {
+                        continue;
+                    };
+                    let (name, _) = &self.local.model_req[i.min(self.local.model_req.len() - 1)];
+                    if seen.contains(name) {
+                        continue;
+                    }
+                    seen.insert(name.clone());
+                    let rgba = img.to_rgba8();
+                    images.push((
+                        name.clone(),
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [rgba.width() as usize, rgba.height() as usize],
+                            rgba.as_raw(),
+                        ),
+                    ));
+                }
+                self.local.model_loading = false;
+                self.local.model_req.clear();
+                let tex_count = images.len();
+                if !images.is_empty() {
+                    self.local.model_atlas =
+                        crate::model_view::build_atlas(ctx, images);
+                }
+                self.state
+                    .log_console(format!("unit model textures: {tex_count}"));
             }
             UnitsyncEvent::Units { game, units } => {
                 self.local.units_loading = false;
@@ -2600,4 +2739,88 @@ fn decode_rgb565(b64: &str, width: u32, height: u32) -> Result<egui::ColorImage,
         pixels.push(egui::Color32::from_rgb(r, g, b));
     }
     Ok(egui::ColorImage::new([w, h], pixels))
+}
+
+/// Candidate archive paths for a model texture reference.
+pub fn model_texture_candidates(name: &str) -> Vec<String> {
+    let n = name.trim();
+    let mut out = vec![n.to_string()];
+    let lower = n.to_lowercase();
+    out.push(format!("unittextures/{lower}"));
+    let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n);
+    for ext in ["tga", "dds", "bmp", "png"] {
+        out.push(format!("unittextures/{}.{}", stem.to_lowercase(), ext));
+        out.push(format!("{}.{}", stem, ext));
+    }
+    out.dedup();
+    out
+}
+
+/// Kick off loading the 3D model for a unit (games tab / details pane).
+pub fn start_unit_model(app: &mut LobbyApp, unit: &str) {
+    if app.local.model_unit.as_deref() == Some(unit) && app.local.model.is_some() {
+        return;
+    }
+    app.local.model_unit = Some(unit.to_string());
+    app.local.model = None;
+    app.local.model_atlas = None;
+    app.local.model_error = None;
+    app.local.model_req.clear();
+    app.local.model_loading = true;
+    app.unitsync.unit_model(app.local.game.clone(), unit);
+}
+
+/// Map metadata/preview cache in the lobby (settings) directory so lists and
+/// details don't re-query UnitSync (and re-decode archives) every time.
+pub fn map_cache_dir() -> PathBuf {
+    settings::config_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("mapcache")
+}
+
+pub fn map_cache_info(key: &str) -> Option<MapInfo> {
+    let text = std::fs::read_to_string(map_cache_dir().join(format!("{key}.json"))).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn write_map_cache_info(key: &str, info: &MapInfo) {
+    let dir = map_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(text) = serde_json::to_string(info) {
+        let _ = std::fs::write(dir.join(format!("{key}.json")), text);
+    }
+}
+
+pub fn map_cache_png(kind: &str, key: &str) -> Option<Vec<u8>> {
+    std::fs::read(map_cache_dir().join(format!("{key}.{kind}.png"))).ok()
+}
+
+pub fn write_map_cache_png(kind: &str, key: &str, bytes: &[u8]) {
+    let dir = map_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(format!("{key}.{kind}.png")), bytes);
+}
+
+pub fn clear_map_cache(key: &str) {
+    let dir = map_cache_dir();
+    let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
+    let _ = std::fs::remove_file(dir.join(format!("{key}.minimap.png")));
+    let _ = std::fs::remove_file(dir.join(format!("{key}.metal.png")));
+}
+
+/// Encode an egui ColorImage as PNG bytes (for the map cache).
+pub fn color_image_to_png(ci: &egui::ColorImage) -> Vec<u8> {
+    let (w, h) = (ci.width() as u32, ci.height() as u32);
+    let rgba = match image::RgbaImage::from_raw(w, h, ci.as_raw().to_vec()) {
+        Some(r) => r,
+        None => return Vec::new(),
+    };
+    let mut p = Vec::new();
+    let _ = image::DynamicImage::ImageRgba8(rgba).write_to(
+        &mut std::io::Cursor::new(&mut p),
+        image::ImageFormat::Png,
+    );
+    p
 }

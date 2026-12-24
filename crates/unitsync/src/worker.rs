@@ -193,10 +193,69 @@ struct UnitSyncLib {
     info_cache: std::cell::RefCell<std::collections::HashMap<String, MapInfo>>,
 }
 
+/// Load the engine's unitsync library.
+///
+/// On Windows, Spring's `unitsync.dll` (MinGW build) depends on DLLs shipped
+/// next to it in the engine directory (`zlib1.dll`, `libwinpthread-1.dll`,
+/// ...). A plain `LoadLibraryExW(path, NULL, 0)` only searches the worker
+/// executable's directory, System32 and PATH, so it fails with error 126
+/// ("The specified module could not be found") unless the engine directory is
+/// in PATH. `LOAD_WITH_ALTERED_SEARCH_PATH` makes the loader also search the
+/// directory of the DLL being loaded.
+fn load_unitsync_library(path: &str) -> Result<Library, String> {
+    #[cfg(windows)]
+    {
+        use libloading::os::windows::{
+            Library as WindowsLibrary, LOAD_WITH_ALTERED_SEARCH_PATH,
+        };
+        // Also add the engine directory to the DLL search path for anything
+        // unitsync.dll may load lazily after the initial LoadLibraryEx call.
+        unsafe extern "system" {
+            fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
+        }
+        // Relative paths and bare file names are not affected by the altered
+        // search path; resolve them against the current directory first.
+        let full = std::path::Path::new(path);
+        let load_path = if full.is_absolute() {
+            full.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|d| d.join(full))
+                .unwrap_or_else(|_| full.to_path_buf())
+        };
+        if let Some(dir) = load_path.parent() {
+            use std::os::windows::ffi::OsStrExt;
+            let wide: Vec<u16> = dir
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                SetDllDirectoryW(wide.as_ptr());
+            }
+        }
+        match unsafe {
+            WindowsLibrary::load_with_flags(&load_path, LOAD_WITH_ALTERED_SEARCH_PATH)
+        } {
+            Ok(lib) => Ok(lib.into()),
+            Err(e) => {
+                // Fall back to the default search order just in case the
+                // altered-search-path call is rejected for this path.
+                unsafe { Library::new(path) }
+                    .map_err(|_| format!("cannot load {path}: {e}"))
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe { Library::new(path) }.map_err(|e| format!("cannot load {path}: {e}"))
+    }
+}
+
 impl UnitSyncLib {
     fn open(path: &str) -> Result<Self, String> {
         unsafe {
-            let lib = Library::new(path).map_err(|e| format!("cannot load {path}: {e}"))?;
+            let lib = load_unitsync_library(path)?;
             let mut s = Self {
                 lib,
                 initialized: false,

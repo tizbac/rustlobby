@@ -117,3 +117,28 @@ Then run the local uberserver e2e and a socket-driven GUI smoke test. For
 release/packaging changes also build the `.deb` artifacts with
 `packaging/build-deb.sh`, inspect them with `dpkg-deb -I` / `dpkg-deb -c`, and
 verify install/run in `debian:trixie-slim` and `ubuntu:24.04` containers.
+
+## UI work must be visually checked
+
+Any change that touches the egui UI (new views/tabs, layout, dialogs, tables,
+previews) must be verified **visually** before it is considered done:
+
+1. Build the binary: `cargo build --offline -q -p rustlobby --bin rustlobby`.
+2. Run it headless under Xvfb with the control socket and a throwaway config:
+   ```bash
+   (Xvfb :95 -screen 0 1600x1000x24 -nolisten tcp &) ; sleep 2
+   DISPLAY=:95 RUSTLOBBY_BACKEND=x11 RUSTLOBBY_CONTROL_PORT=18254 \
+     LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME=/tmp/opencode/<testcfg> \
+     target/debug/rustlobby &
+   ```
+3. Drive it with the control socket (`tab`, `login`, `host_battle`, `chat`, …)
+   and with `xdotool` clicks where the socket has no command.
+4. Capture with `DISPLAY=:95 import -window root /tmp/opencode/<name>.png`
+   and **read the screenshot back** (look at it) before declaring the work done.
+   Screenshots catch overlap, clipping, empty lists and wrong colors that
+   `cargo check` cannot.
+5. Check narrow windows too (e.g. `xdotool windowsize <id> 900 600`), then kill
+   the test GUI and Xvfb.
+
+Do not skip this for "small" UI tweaks; regressions like a panel covering the
+map were only caught by looking at screenshots.

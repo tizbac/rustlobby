@@ -112,9 +112,18 @@ pub fn draw_mesh(
     let cx = (min[0] + max[0]) / 2.0;
     let cy = (min[1] + max[1]) / 2.0;
     let cz = (min[2] + max[2]) / 2.0;
-    let radius = ((max[0] - min[0]).abs() + (max[1] - min[1]).abs() + (max[2] - min[2]).abs())
-        .max(1.0)
-        / 2.0;
+    // Tight bounding sphere around the mesh center so every model (flat or
+    // tall) fills the preview canvas without clipping.
+    let radius = mesh
+        .verts
+        .iter()
+        .map(|v| {
+            let dx = v[0] - cx;
+            let dy = v[1] - cy;
+            let dz = v[2] - cz;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .fold(1.0f32, f32::max);
     let scale = (rect.width().min(rect.height()) * 0.42 * zoom) / radius;
     let (cyaw, syaw) = (yaw.cos(), yaw.sin());
     let (cpit, spit) = (pitch.cos(), pitch.sin());

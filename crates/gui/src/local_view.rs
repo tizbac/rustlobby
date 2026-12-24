@@ -708,7 +708,7 @@ impl LobbyApp {
         ui.add_space(6.0);
         // 3D model preview (3DO/DAE): drag to rotate, wheel to zoom.
         let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(120.0), 220.0),
+            egui::vec2(ui.available_width().max(120.0), 260.0),
             egui::Sense::drag(),
         );
         if resp.dragged() {
@@ -1039,6 +1039,8 @@ impl LobbyApp {
             }
         }
 
+        let mut want_reset = false;
+        let mut want_fit = false;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -1050,8 +1052,10 @@ impl LobbyApp {
             );
             ui.label(RichText::new("drag: pan • wheel: zoom • hover: details").weak());
             if ui.button("Reset view").clicked() {
-                self.local.tech_pan = (0.0, 0.0);
-                self.local.tech_zoom = 1.0;
+                want_reset = true;
+            }
+            if ui.button("Fit all").clicked() {
+                want_fit = true;
             }
         });
         ui.add_space(4.0);
@@ -1060,15 +1064,28 @@ impl LobbyApp {
             egui::vec2(ui.available_width(), (ui.available_height() - 8.0).max(200.0)),
             egui::Sense::drag(),
         );
-        // Fit the whole tree into view the first time it is shown.
+        let gw = max_depth as f32 * COL_W;
+        let rows = cols.iter().map(|c| c.len()).max().unwrap_or(1) as f32;
+        let gh = rows * ROW_H;
+        let fit_zoom = |r: egui::Rect| {
+            (r.width() / (gw + 240.0))
+                .min(r.height() / (gh + 120.0))
+                .clamp(0.25, 1.0)
+        };
+        // Default view: readable zoom centered on the tree so full unit names
+        // are visible; "Fit all" zooms out to the whole graph.
+        const DEFAULT_ZOOM: f32 = 0.85;
         if !self.local.tech_fitted {
             self.local.tech_fitted = true;
-            let gw = max_depth as f32 * COL_W;
-            let rows = cols.iter().map(|c| c.len()).max().unwrap_or(1) as f32;
-            let gh = rows * ROW_H;
-            self.local.tech_zoom = (rect.width() / (gw + 240.0))
-                .min(rect.height() / (gh + 120.0))
-                .clamp(0.25, 1.0);
+            self.local.tech_zoom = DEFAULT_ZOOM;
+            self.local.tech_pan = (gw / 2.0, 0.0);
+        }
+        if want_reset {
+            self.local.tech_zoom = DEFAULT_ZOOM;
+            self.local.tech_pan = (gw / 2.0, 0.0);
+        }
+        if want_fit {
+            self.local.tech_zoom = fit_zoom(rect);
             self.local.tech_pan = (gw / 2.0, 0.0);
         }
         // pan/zoom input
@@ -1149,22 +1166,27 @@ impl LobbyApp {
             } else {
                 painter.rect_filled(box_rect, 3.0, Color32::from_rgb(30, 36, 48));
             }
-            // Names only when zoomed in enough, truncated, to avoid overlap.
-            if self.local.tech_zoom >= 0.55 {
-                let name = if u.name.chars().count() > 18 {
-                    let mut s: String = u.name.chars().take(18).collect();
-                    s.push('…');
-                    s
+            // Full unit names (human label, falling back to the internal
+            // name). The font scales with zoom and is capped by label length so
+            // labels stay inside their column (COL_W apart) and never overlap.
+            if self.local.tech_zoom >= 0.5 {
+                let label = if !u.human.is_empty() {
+                    u.human.as_str()
                 } else {
-                    u.name.clone()
+                    u.name.as_str()
                 };
-                painter.text(
-                    sp + egui::vec2(0.0, node_w * 0.5 + 2.0),
-                    egui::Align2::CENTER_TOP,
-                    name,
-                    egui::FontId::proportional(9.0 * self.local.tech_zoom.max(0.8)),
-                    Color32::from_rgb(200, 208, 220),
-                );
+                let chars = label.chars().count().max(1) as f32;
+                let base = 9.0f32.min(172.0 / (chars * 0.55));
+                let font_px = base * self.local.tech_zoom;
+                if font_px >= 6.0 {
+                    painter.text(
+                        sp + egui::vec2(0.0, node_w * 0.5 + 2.0),
+                        egui::Align2::CENTER_TOP,
+                        label,
+                        egui::FontId::proportional(font_px),
+                        Color32::from_rgb(205, 212, 224),
+                    );
+                }
             }
             if let Some(ptr) = pointer {
                 if box_rect.contains(ptr) {

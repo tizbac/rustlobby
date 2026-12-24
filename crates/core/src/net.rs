@@ -630,7 +630,7 @@ pub use desktop::LobbyClient;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -644,6 +644,11 @@ mod wasm {
 
     thread_local! {
         static INBOX: RefCell<VecDeque<NetEvent>> = const { RefCell::new(VecDeque::new()) };
+        /// Whether the native messaging host is available. Set from
+        /// `bridge_native_status` messages sent by the extension background
+        /// script; when false the page must degrade (no unitsync/downloads/
+        /// game launch, and lobby needs a relay).
+        static NATIVE: Cell<bool> = const { Cell::new(true) };
     }
 
     pub struct LobbyClient {
@@ -656,8 +661,19 @@ mod wasm {
     }
 
     fn poll_bridge_events(connected: &Arc<AtomicBool>, active: &Arc<AtomicBool>) {
-        for msg in lobby_web_bridge::poll_matching(&["lobby_event"]) {
+        for msg in lobby_web_bridge::poll_matching(&[
+            "lobby_event",
+            "bridge_native_status",
+        ]) {
             let kind = msg.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "bridge_native_status" {
+                let native = msg
+                    .get("native")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                NATIVE.with(|n| n.set(native));
+                continue;
+            }
             if kind != "lobby_event" {
                 continue;
             }
@@ -700,6 +716,11 @@ mod wasm {
             poll_bridge_events(&self.connected, &self.active);
             self.connected.load(Ordering::Relaxed)
         }
+        /// True when the native messaging host bridge is available.
+        pub fn native_available(&self) -> bool {
+            poll_bridge_events(&self.connected, &self.active);
+            NATIVE.with(|n| n.get())
+        }
         pub fn is_active(&self) -> bool {
             poll_bridge_events(&self.connected, &self.active);
             self.active.load(Ordering::Relaxed)
@@ -715,6 +736,12 @@ mod wasm {
                     "kind": "lobby_disconnect",
                     "reason": "Reconnecting",
                 }));
+            }
+            if !self.native_available() {
+                self.active.store(false, Ordering::Relaxed);
+                return Err(
+                    "Native host not installed: install it (or configure a lobby relay) to connect to a lobby server".into(),
+                );
             }
             self.active.store(true, Ordering::Relaxed);
             self.connected.store(false, Ordering::Relaxed);

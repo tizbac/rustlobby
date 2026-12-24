@@ -20,8 +20,8 @@ use lobby_core::{
 use lobby_downloader::{RapidPackage, SpringFilesResult};
 use lobby_protocol::{LobbyProtocol, SpringProtocol};
 use lobby_unitsync::{
-    discover_engines, EngineInfo, GameEntry, GameInfo, MapEntry, MapInfo, MapPreview, UnitsyncClient,
-    UnitsyncEvent,
+    discover_engines, EngineInfo, GameEntry, GameInfo, MapEntry, MapInfo, MapPreview, UnitInfo,
+    UnitsyncClient, UnitsyncEvent,
 };
 use base64::Engine as _;
 
@@ -35,7 +35,33 @@ pub enum MainTab {
     BattleRoom,
     Downloads,
     Unitsync,
+    Local,
     Console,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalTab {
+    #[default]
+    Maps,
+    Games,
+}
+
+/// State for the local map/game browsers and single-player launcher.
+#[derive(Default)]
+pub struct LocalBrowserUi {
+    pub tab: LocalTab,
+    pub game: String,
+    pub engine: String,
+    pub map_selected: Option<String>,
+    pub map_filter: String,
+    pub map_infos: HashMap<String, MapInfo>,
+    pub unit_filter: String,
+    pub unit_selected: Option<String>,
+    pub units: Vec<UnitInfo>,
+    pub units_game: String,
+    pub units_loading: bool,
+    pub unit_progress: Option<(usize, usize)>,
+    pub unit_icons: HashMap<String, egui::TextureHandle>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -501,6 +527,7 @@ pub struct LobbyApp {
     pub battle_room: BattleRoomUi,
     pub downloads: DownloadsUi,
     pub usync: UnitsyncUi,
+    pub local: LocalBrowserUi,
     pub console_filter: String,
 
     pub agreement_code: String,
@@ -602,6 +629,7 @@ impl LobbyApp {
             battle_room: BattleRoomUi::default(),
             downloads: DownloadsUi::new(root.to_string_lossy().into_owned()),
             usync,
+            local: LocalBrowserUi::default(),
             console_filter: String::new(),
             agreement_code: String::new(),
             last_ping_at: Instant::now(),
@@ -656,6 +684,12 @@ impl LobbyApp {
             }
         }
         app.start_engine_scan();
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Ask the extension whether the native host is installed so the
+            // page can degrade gracefully instead of hanging.
+            lobby_web_bridge::send(serde_json::json!({"kind": "bridge_probe"}));
+        }
         if app.usync.path.is_empty() {
             // Try common locations immediately; engine scan will refine later.
             for candidate in [
@@ -714,6 +748,37 @@ impl LobbyApp {
             }
         }
         result
+    }
+
+    /// False on wasm when the native host bridge is unavailable.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn native_ok(&self) -> bool {
+        true
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn native_ok(&self) -> bool {
+        self.client.native_available()
+    }
+
+    /// Shown instead of native-host-dependent tabs when the bridge is absent.
+    pub fn native_required_notice(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Native host not installed");
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(RichText::new(
+                "The RustLobby native host (or a lobby relay) is required for game data, \
+                 downloads and game launching. Without it the web app cannot load UnitSync, \
+                 download maps/games/engines or start Spring.\n\n\
+                 Install the native host from the extension's native-host folder, or reload \
+                 the page after installing it.",
+            ))
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        if ui.button("Re-check").clicked() {
+            #[cfg(target_arch = "wasm32")]
+            lobby_web_bridge::send(serde_json::json!({"kind": "bridge_probe"}));
+        }
     }
 
     pub fn open_content_dir_prompt(&mut self) {
@@ -1230,6 +1295,7 @@ impl LobbyApp {
                 self.usync.status = format!("Loaded {} games", self.usync.games.len());
             }
             UnitsyncEvent::MapInfo(info) => {
+                self.local.map_infos.insert(info.name.clone(), info.clone());
                 if let Some(entry) = self
                     .usync
                     .maps
@@ -1479,6 +1545,45 @@ impl LobbyApp {
                 self.usync.selected_game = Some(info);
             }
             UnitsyncEvent::Pong => {}
+            UnitsyncEvent::UnitProgress { game, done, total } => {
+                if self.local.units_game == game {
+                    self.local.unit_progress = Some((done, total));
+                }
+            }
+            UnitsyncEvent::Units { game, units } => {
+                self.local.units_loading = false;
+                self.local.unit_progress = None;
+                self.local.units = units;
+                self.local.units_game = game.clone();
+                self.local.unit_icons.clear();
+                for u in self.local.units.iter() {
+                    let Some(b64) = &u.icon_b64 else {
+                        continue;
+                    };
+                    let Ok(raw) = base64::Engine::decode(
+                        &base64::engine::general_purpose::STANDARD,
+                        b64.as_bytes(),
+                    ) else {
+                        continue;
+                    };
+                    let Ok(img) = image::load_from_memory(&raw) else {
+                        continue;
+                    };
+                    let rgba = img.to_rgba8();
+                    let color = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    let tex = ctx.load_texture(
+                        format!("unit_icon_{}", u.name),
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.local.unit_icons.insert(u.name.clone(), tex);
+                }
+                self.state
+                    .log_console(format!("loaded {} units for {game}", self.local.units.len()));
+            }
             UnitsyncEvent::Unloaded => {
                 self.usync.loaded = false;
                 self.usync.loading = false;
@@ -1913,6 +2018,7 @@ impl LobbyApp {
                     (MainTab::BattleRoom, "Battle Room"),
                     (MainTab::Downloads, "Downloads"),
                     (MainTab::Unitsync, "Maps & Games"),
+                    (MainTab::Local, "Single Player"),
                     (MainTab::Console, "Console"),
                 ];
                 for (tab, label) in tabs {
@@ -2130,8 +2236,21 @@ impl LobbyApp {
                     self.need_login(ui);
                 }
             }
-            MainTab::Downloads => self.downloads_view(ui),
-            MainTab::Unitsync => self.unitsync_view(ui),
+            MainTab::Downloads => {
+                if self.native_ok() {
+                    self.downloads_view(ui);
+                } else {
+                    self.native_required_notice(ui);
+                }
+            }
+            MainTab::Unitsync => {
+                if self.native_ok() {
+                    self.unitsync_view(ui);
+                } else {
+                    self.native_required_notice(ui);
+                }
+            }
+            MainTab::Local => self.local_view(ui),
             MainTab::Console => self.console_view(ui),
         });
     }

@@ -147,6 +147,7 @@ impl LobbyApp {
                     }
                     "downloads" => Some(MainTab::Downloads),
                     "unitsync" | "unit_sync" => Some(MainTab::Unitsync),
+                    "local" | "single" | "singleplayer" => Some(MainTab::Local),
                     "console" => Some(MainTab::Console),
                     _ => None,
                 };
@@ -347,6 +348,11 @@ impl LobbyApp {
             }
             "download_latest_engine" => {
                 self.start_engine_download(String::new(), true);
+                Ok(serde_json::json!({"ok": true}))
+            }
+            "download_engine" => {
+                let version = s("version").unwrap_or_default();
+                self.start_engine_download(version, false);
                 Ok(serde_json::json!({"ok": true}))
             }
             "set_ui" => {

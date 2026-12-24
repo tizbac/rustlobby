@@ -6,7 +6,9 @@ pub mod irc;
 pub mod net;
 pub mod state;
 
-pub use game::{build_start_script, spawn_detached, write_script, LaunchSpec, LaunchedGame};
+pub use game::{
+    build_local_script, build_start_script, spawn_detached, write_script, LaunchSpec, LaunchedGame,
+};
 pub use irc::{parse_irc, strip_irc, IrcSpan, IRC_PALETTE};
 pub use lobby_protocol::{
     BattleStatus, ClientCommand, ClientStatus, LobbyProtocol, ServerMessage, SpringProtocol,

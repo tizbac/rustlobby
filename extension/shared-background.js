@@ -30,10 +30,25 @@ function getPort(tabId) {
   return port;
 }
 
+function sendToTab(tabId, payload) {
+  try {
+    api.tabs.sendMessage(tabId, { source: "rustlobby-bg", payload });
+  } catch (_) {}
+}
+
 api.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || msg.source !== "rustlobby-page" || !sender.tab) return;
   const tabId = sender.tab.id;
   const port = getPort(tabId);
-  if (!port) return;
+  if (msg.payload && msg.payload.kind === "bridge_probe") {
+    sendToTab(tabId, { kind: "bridge_native_status", native: port !== null });
+    return;
+  }
+  if (!port) {
+    // Native host missing: tell the page so it can degrade gracefully
+    // (lobby via relay when configured; unitsync/downloads/launch disabled).
+    sendToTab(tabId, { kind: "bridge_native_status", native: false });
+    return;
+  }
   try { port.postMessage(msg.payload); } catch (_) {}
 });

@@ -83,6 +83,59 @@ impl Tdf {
 ///
 /// `sides` are optional faction names from UnitSync (e.g. `Armada`, `Cortex`);
 /// if unavailable the numeric side id is used, matching SkyLobby's fallback.
+/// Start script for a local (single player) game: no lobby server, one
+/// human player. Used by the "Single Player" tab to launch Spring directly.
+pub fn build_local_script(
+    map: &str,
+    game: &str,
+    player: &str,
+    side: &str,
+) -> Result<String, String> {
+    if map.trim().is_empty() {
+        return Err("a map is required".into());
+    }
+    if game.trim().is_empty() {
+        return Err("a game is required".into());
+    }
+    let player = if player.trim().is_empty() {
+        "Player"
+    } else {
+        player.trim()
+    };
+    let side = if side.trim().is_empty() {
+        "0"
+    } else {
+        side.trim()
+    };
+    let mut tdf = Tdf::new();
+    tdf.section("GAME", |g| {
+        g.key("HostIP", "0.0.0.0");
+        g.key("IsHost", "1");
+        g.key("MyPlayerName", player);
+        g.key("MapName", map);
+        g.key("GameType", game);
+        g.key("StartPosType", "1");
+        g.key("NumPlayers", "1");
+        g.key("NumUsers", "1");
+        g.key("NumTeams", "1");
+        g.key("NumAllyTeams", "1");
+        g.section("PLAYER0", |p| {
+            p.key("Name", player);
+            p.key("Spectator", "0");
+            p.key("IsFromDemo", "0");
+            p.key("Team", "1");
+        });
+        g.section("TEAM1", |t| {
+            t.key("TeamLeader", "0");
+            t.key("AllyTeam", "1");
+            t.key("RGBColor", "0.200 0.800 0.200");
+            t.key("Side", side);
+            t.key("Handicap", "0");
+        });
+    });
+    Ok(tdf.finish())
+}
+
 pub fn build_start_script(state: &LobbyState, sides: &[String]) -> Result<String, String> {
     let cb = state
         .current_battle

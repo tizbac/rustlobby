@@ -1,0 +1,8 @@
+{
+  "Version": {
+    "Chrome": 88
+  },
+  "ExtensionInstallForcelist": [
+    "longcafgffpddodagnfibhbklgmmkpbe;https://YOUR-HOST/rustlobby/updates.xml"
+  ]
+}

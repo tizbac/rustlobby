@@ -9,18 +9,49 @@ self-contained, swappable protocol crate.
 
 ## Screenshots
 
-| | |
-|---|---|
-| ![Login](docs/screenshots/login.png) | ![Chat](docs/screenshots/chat.png) |
-| Login with server presets and STLS connection | Chat with channels, IRC colors and unread markers |
-| ![Battle room](docs/screenshots/battle-room.png) | ![Battles](docs/screenshots/battles.png) |
-| Battle room: map preview, player table, battle chat, script tags | Battle list with map previews and download buttons |
-| ![Maps](docs/screenshots/maps.png) | ![Games](docs/screenshots/games.png) |
-| Local map browser: minimaps, start positions, metal, wind | Local game browser: units with icons, health, DPS, builders |
-| ![Tech tree](docs/screenshots/tech-tree.png) | ![Replays](docs/screenshots/replays.png) |
-| Tech tree with pan/zoom and hover tooltips (build + morph links) | Replay browser: engine/map/game per replay, watch with engine auto-download |
-| ![Downloads](docs/screenshots/downloads.png) | ![UnitSync](docs/screenshots/unitsync.png) |
-| Downloads: SpringFiles/Rapid search, progress, direct URL | Maps & games from the isolated UnitSync worker, engine list |
+![Login](docs/screenshots/login.png)
+
+Login with server presets and STLS connection.
+
+![Chat](docs/screenshots/chat.png)
+
+Chat with channels, IRC colors and unread markers.
+
+![Battle room](docs/screenshots/battle-room.png)
+
+Battle room: map preview, player table, battle chat, script tags.
+
+![Battles](docs/screenshots/battles.png)
+
+Battle list with map previews and download buttons.
+
+![Maps](docs/screenshots/maps.png)
+
+Local map browser: minimaps, start positions, metal, wind.
+
+![Games](docs/screenshots/games.png)
+
+Local game browser: units grouped by faction with icons, health, DPS and builders.
+
+![Unit model](docs/screenshots/unit-model.png)
+
+Unit detail pane with a textured 3D model (3DO/S3O/DAE): drag to rotate, wheel to zoom.
+
+![Tech tree](docs/screenshots/tech-tree.png)
+
+Tech tree with pan/zoom and hover tooltips (build + morph links).
+
+![Replays](docs/screenshots/replays.png)
+
+Replay browser: engine/map/game per replay, watch with engine auto-download.
+
+![Downloads](docs/screenshots/downloads.png)
+
+Downloads: SpringFiles/Rapid search, progress, direct URL.
+
+![UnitSync](docs/screenshots/unitsync.png)
+
+Console: lobby protocol traffic and the isolated UnitSync worker (maps, games, units).
 
 ## Features
 

@@ -73,6 +73,9 @@ pub struct LocalBrowserUi {
     pub tech_fitted: bool,
     /// Selected faction tab of the tech tree ("" = first available).
     pub tech_faction: String,
+    /// Tech tree layout: false = rank columns left-to-right, true = rank rows
+    /// top-down.
+    pub tech_vertical: bool,
     /// 3D unit model viewer state.
     pub model_unit: Option<String>,
     pub model: Option<lobby_unitsync::model3do::Mesh3d>,
@@ -110,6 +113,7 @@ impl Default for LocalBrowserUi {
             tech_hover: None,
             tech_fitted: false,
             tech_faction: String::new(),
+            tech_vertical: false,
             model_unit: None,
             model: None,
             model_atlas: None,

@@ -1102,12 +1102,25 @@ impl LobbyApp {
         }
         const COL_W: f32 = 190.0;
         const ROW_H: f32 = 68.0;
+        let vertical = self.local.tech_vertical;
         let mut pos: Vec<(f32, f32)> = vec![(0.0, 0.0); units.len()];
-        for (d, col) in cols.iter().enumerate() {
-            let x = d as f32 * COL_W;
-            let y0 = -(col.len() as f32 * ROW_H) / 2.0;
-            for (k, &i) in col.iter().enumerate() {
-                pos[i] = (x, y0 + k as f32 * ROW_H);
+        if vertical {
+            // Top-down: each rank (build depth) is a row, units spread
+            // horizontally within the row.
+            for (d, col) in cols.iter().enumerate() {
+                let y = d as f32 * ROW_H;
+                let x0 = -(col.len() as f32 * COL_W) / 2.0;
+                for (k, &i) in col.iter().enumerate() {
+                    pos[i] = (x0 + k as f32 * COL_W, y);
+                }
+            }
+        } else {
+            for (d, col) in cols.iter().enumerate() {
+                let x = d as f32 * COL_W;
+                let y0 = -(col.len() as f32 * ROW_H) / 2.0;
+                for (k, &i) in col.iter().enumerate() {
+                    pos[i] = (x, y0 + k as f32 * ROW_H);
+                }
             }
         }
 
@@ -1129,6 +1142,20 @@ impl LobbyApp {
             if ui.button("Fit all").clicked() {
                 want_fit = true;
             }
+            ui.separator();
+            if ui
+                .button(if vertical {
+                    "Layout: top-down"
+                } else {
+                    "Layout: left-to-right"
+                })
+                .on_hover_text("Toggle between rank columns (left-to-right) and rank rows (top-down)")
+                .clicked()
+            {
+                self.local.tech_vertical = !vertical;
+                self.local.tech_fitted = false;
+                self.local.tech_hover = None;
+            }
         });
         ui.add_space(4.0);
 
@@ -1136,24 +1163,40 @@ impl LobbyApp {
             egui::vec2(ui.available_width(), (ui.available_height() - 8.0).max(200.0)),
             egui::Sense::drag(),
         );
-        let gw = max_depth as f32 * COL_W;
         let rows = cols.iter().map(|c| c.len()).max().unwrap_or(1) as f32;
-        let gh = rows * ROW_H;
+        let gw = if vertical {
+            rows * COL_W
+        } else {
+            max_depth as f32 * COL_W
+        };
+        let gh = if vertical {
+            max_depth as f32 * ROW_H
+        } else {
+            rows * ROW_H
+        };
         let fit_zoom = |r: egui::Rect| {
             (r.width() / (gw + 240.0))
                 .min(r.height() / (gh + 120.0))
                 .clamp(0.25, 1.0)
         };
-        // Default view: readable zoom on the first populated column so full
+        // Default view: readable zoom on the first populated rank so full
         // unit names are visible (faction graphs can have empty middle
-        // columns); "Fit all" zooms out to the whole graph.
+        // ranks); "Fit all" zooms out to the whole graph.
         const DEFAULT_ZOOM: f32 = 0.85;
-        let first_col = cols
+        let first_rank = cols
             .iter()
             .position(|c| !c.is_empty())
-            .unwrap_or(0) as f32
-            * COL_W;
-        let default_pan = (first_col + 260.0, 0.0);
+            .unwrap_or(0) as f32;
+        let default_pan = if vertical {
+            (0.0, first_rank * ROW_H + 260.0)
+        } else {
+            (first_rank * COL_W + 260.0, 0.0)
+        };
+        let fit_pan = if vertical {
+            (0.0, gh / 2.0)
+        } else {
+            (gw / 2.0, 0.0)
+        };
         if !self.local.tech_fitted {
             self.local.tech_fitted = true;
             self.local.tech_zoom = DEFAULT_ZOOM;
@@ -1165,7 +1208,7 @@ impl LobbyApp {
         }
         if want_fit {
             self.local.tech_zoom = fit_zoom(rect);
-            self.local.tech_pan = (gw / 2.0, 0.0);
+            self.local.tech_pan = fit_pan;
         }
         // pan/zoom input
         if resp.dragged() {
@@ -1244,6 +1287,20 @@ impl LobbyApp {
                 );
             } else {
                 painter.rect_filled(box_rect, 3.0, Color32::from_rgb(30, 36, 48));
+            }
+            // Rank tag: the node's position (build depth) in the graph,
+            // drawn left of the icon as T1, T2, ...
+            if self.local.tech_zoom >= 0.5 {
+                let rank_font = 9.0f32 * self.local.tech_zoom;
+                if rank_font >= 6.0 {
+                    painter.text(
+                        sp + egui::vec2(-node_w * 0.5 - 5.0, -1.0),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("T{}", depth[i] + 1),
+                        egui::FontId::proportional(rank_font),
+                        Color32::from_rgb(120, 145, 180),
+                    );
+                }
             }
             // Full unit names (human label, falling back to the internal
             // name). The font scales with zoom and is capped by label length so

@@ -369,6 +369,11 @@ impl LobbyApp {
                 if let Some(e) = s("engine") {
                     self.local.engine = e;
                 }
+                if let Some(tv) = s("tech_vertical") {
+                    self.local.tech_vertical = matches!(tv.as_str(), "1" | "true" | "yes");
+                    self.local.tech_hover = None;
+                    self.local.tech_fitted = false;
+                }
                 if let Some(tf) = s("tech_faction") {
                     self.local.tech_faction = tf;
                     self.local.tech_hover = None;

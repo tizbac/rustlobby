@@ -82,7 +82,22 @@ shot("battle-room")
 cmd({"cmd": "tab", "tab": "local"})
 time.sleep(1)
 cmd({"cmd": "set_local", "tab": "maps"})
-time.sleep(4)
+# Wait for unitsync, then preload every preview from cache so no card shows
+# the "loading..." placeholder.
+deadline = time.time() + 120
+while time.time() < deadline:
+    st = state()
+    if st["usync"].get("loaded") and st["usync"]["maps"] > 0:
+        break
+    time.sleep(2)
+cmd({"cmd": "preload_previews"})
+deadline = time.time() + 120
+while time.time() < deadline:
+    st = state()["state"]["usync"]
+    if st["map_previews_loaded"] + len(st["map_previews_failed"]) >= st["maps"]:
+        break
+    time.sleep(2)
+time.sleep(2)
 shot("maps")
 
 # 6. local games (list only, no selection)

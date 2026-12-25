@@ -369,6 +369,11 @@ impl LobbyApp {
                 if let Some(e) = s("engine") {
                     self.local.engine = e;
                 }
+                if let Some(tf) = s("tech_faction") {
+                    self.local.tech_faction = tf;
+                    self.local.tech_hover = None;
+                    self.local.tech_fitted = false;
+                }
                 if let Some(u) = s("unit") {
                     self.local.unit_selected = Some(u.clone());
                     crate::app::start_unit_model(self, &u);

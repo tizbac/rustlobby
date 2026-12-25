@@ -985,8 +985,80 @@ impl LobbyApp {
             );
             return;
         }
-        // ----- graph layout -----
-        let units = self.local.units.clone();
+        // ----- faction tabs -----
+        let sides = self.local.sides.clone();
+        // Faction buckets: the game's sides plus an "Other" bucket for units
+        // that match none of them (third-party mods, misc units).
+        let mut factions: Vec<String> = if sides.is_empty() {
+            vec!["All".to_string()]
+        } else {
+            sides.clone()
+        };
+        let all: Vec<lobby_unitsync::UnitInfo> = self.local.units.clone();
+        let mut other = 0usize;
+        for u in &all {
+            if !sides.is_empty() && unit_side(u, &sides) == "General" {
+                other += 1;
+            }
+        }
+        if other > 0 {
+            factions.push("Other".to_string());
+        }
+        // Keep the selection valid; switching factions resets the view.
+        let selected = if factions.contains(&self.local.tech_faction) {
+            self.local.tech_faction.clone()
+        } else {
+            factions[0].clone()
+        };
+        let mut new_faction: Option<String> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Faction:").strong());
+            for f in &factions {
+                let count = if f == "Other" {
+                    other
+                } else if f == "All" {
+                    all.len()
+                } else {
+                    all.iter().filter(|u| unit_side(u, &sides) == f.as_str()).count()
+                };
+                let label = format!("{f} ({count})");
+                if ui
+                    .selectable_label(selected == *f, label)
+                    .on_hover_text(format!("Show only the {f} tech tree"))
+                    .clicked()
+                    && selected != *f
+                {
+                    new_faction = Some(f.clone());
+                }
+            }
+        });
+        ui.add_space(2.0);
+        if let Some(f) = new_faction {
+            self.local.tech_faction = f;
+            self.local.tech_hover = None;
+            self.local.tech_fitted = false;
+            // Early return; next frame redraws with the new selection.
+            return;
+        }
+        if self.local.tech_faction.is_empty() {
+            self.local.tech_faction = selected.clone();
+        }
+
+        // ----- graph layout (filtered to the selected faction) -----
+        let units: Vec<lobby_unitsync::UnitInfo> = if selected == "All" {
+            all.clone()
+        } else {
+            all.iter()
+                .filter(|u| {
+                    if selected == "Other" {
+                        sides.is_empty() || unit_side(u, &sides) == "General"
+                    } else {
+                        unit_side(u, &sides) == selected.as_str()
+                    }
+                })
+                .cloned()
+                .collect()
+        };
         let index: std::collections::HashMap<String, usize> = units
             .iter()
             .enumerate()
@@ -1072,17 +1144,24 @@ impl LobbyApp {
                 .min(r.height() / (gh + 120.0))
                 .clamp(0.25, 1.0)
         };
-        // Default view: readable zoom centered on the tree so full unit names
-        // are visible; "Fit all" zooms out to the whole graph.
+        // Default view: readable zoom on the first populated column so full
+        // unit names are visible (faction graphs can have empty middle
+        // columns); "Fit all" zooms out to the whole graph.
         const DEFAULT_ZOOM: f32 = 0.85;
+        let first_col = cols
+            .iter()
+            .position(|c| !c.is_empty())
+            .unwrap_or(0) as f32
+            * COL_W;
+        let default_pan = (first_col + 260.0, 0.0);
         if !self.local.tech_fitted {
             self.local.tech_fitted = true;
             self.local.tech_zoom = DEFAULT_ZOOM;
-            self.local.tech_pan = (gw / 2.0, 0.0);
+            self.local.tech_pan = default_pan;
         }
         if want_reset {
             self.local.tech_zoom = DEFAULT_ZOOM;
-            self.local.tech_pan = (gw / 2.0, 0.0);
+            self.local.tech_pan = default_pan;
         }
         if want_fit {
             self.local.tech_zoom = fit_zoom(rect);

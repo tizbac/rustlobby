@@ -39,7 +39,7 @@ Unit detail pane with a textured 3D model (3DO/S3O/DAE): drag to rotate, wheel t
 
 ![Tech tree](docs/screenshots/tech-tree.png)
 
-Tech tree with full unit names, pan/zoom, "Fit all" and hover tooltips (build + morph links).
+Tech tree tabbed per faction, with full unit names, pan/zoom, "Fit all" and hover tooltips (build + morph links).
 
 ![Replays](docs/screenshots/replays.png)
 

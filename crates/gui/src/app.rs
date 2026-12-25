@@ -71,6 +71,8 @@ pub struct LocalBrowserUi {
     pub tech_zoom: f32,
     pub tech_hover: Option<String>,
     pub tech_fitted: bool,
+    /// Selected faction tab of the tech tree ("" = first available).
+    pub tech_faction: String,
     /// 3D unit model viewer state.
     pub model_unit: Option<String>,
     pub model: Option<lobby_unitsync::model3do::Mesh3d>,
@@ -107,6 +109,7 @@ impl Default for LocalBrowserUi {
             tech_zoom: 1.0,
             tech_hover: None,
             tech_fitted: false,
+            tech_faction: String::new(),
             model_unit: None,
             model: None,
             model_atlas: None,

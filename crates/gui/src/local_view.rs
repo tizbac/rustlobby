@@ -1288,20 +1288,6 @@ impl LobbyApp {
             } else {
                 painter.rect_filled(box_rect, 3.0, Color32::from_rgb(30, 36, 48));
             }
-            // Rank tag: the node's position (build depth) in the graph,
-            // drawn left of the icon as T1, T2, ...
-            if self.local.tech_zoom >= 0.5 {
-                let rank_font = 9.0f32 * self.local.tech_zoom;
-                if rank_font >= 6.0 {
-                    painter.text(
-                        sp + egui::vec2(-node_w * 0.5 - 5.0, -1.0),
-                        egui::Align2::RIGHT_CENTER,
-                        format!("T{}", depth[i] + 1),
-                        egui::FontId::proportional(rank_font),
-                        Color32::from_rgb(120, 145, 180),
-                    );
-                }
-            }
             // Full unit names (human label, falling back to the internal
             // name). The font scales with zoom and is capped by label length so
             // labels stay inside their column (COL_W apart) and never overlap.

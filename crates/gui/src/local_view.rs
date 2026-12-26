@@ -60,7 +60,7 @@ impl LobbyApp {
     /// UnitSync for it.
     fn ensure_map_preview(&mut self, ui: &egui::Ui, name: &str) {
         let key = crate::app::map_key(name);
-        if self.map_previews.contains_key(&key) {
+        if self.map_previews.contains_key(&key) || self.map_preview_failed.contains(&key) {
             return;
         }
         if let Some(bytes) = crate::app::map_cache_png("minimap", &key) {
@@ -91,6 +91,14 @@ impl LobbyApp {
                     .insert(key, crate::app::MapPreviewTex { texture, aspect });
                 return;
             }
+        }
+        // Keep only a small preview queue in flight: fast scrolling past
+        // many rows must not queue the worker behind hundreds of map
+        // archives. Rows skipped here are requested on a later frame once
+        // earlier previews arrive.
+        const MAX_PREVIEW_IN_FLIGHT: usize = 8;
+        if self.map_preview_pending.len() >= MAX_PREVIEW_IN_FLIGHT {
+            return;
         }
         self.request_map_preview(name);
     }
@@ -268,62 +276,69 @@ impl LobbyApp {
     }
 
     fn local_maps_tab(&mut self, ui: &mut egui::Ui) {
+        let maps: Vec<String> = {
+            let filter = self.local.map_filter.to_lowercase();
+            self.usync
+                .maps
+                .iter()
+                .map(|m| m.name.clone())
+                .filter(|m| filter.is_empty() || m.to_lowercase().contains(&filter))
+                .collect()
+        };
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.local.map_filter)
                     .desired_width(220.0)
                     .hint_text("filter maps"),
             );
-            let maps: Vec<String> = self
-                .usync
-                .maps
-                .iter()
-                .map(|m| m.name.clone())
-                .filter(|m| {
-                    self.local.map_filter.is_empty()
-                        || m.to_lowercase().contains(&self.local.map_filter.to_lowercase())
-                })
-                .collect();
             ui.label(format!("{} maps", maps.len()));
         });
         ui.add_space(4.0);
 
-        // Request previews for the first visible maps only; each preview makes
-        // the worker LZMA-decode the map archive, so don't queue hundreds.
-        for m in self.local_maps_visible(8) {
-            self.ensure_map_preview(ui, &m);
-        }
         if let Some(sel) = self.local.map_selected.clone() {
             self.request_map_info(&sel);
         }
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt("local_maps_scroll")
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for m in self.local_maps_visible(400) {
-                        self.local_map_card(ui, &m);
+        if maps.is_empty() {
+            ui.label(RichText::new("No maps match the filter.").weak());
+        } else {
+            // Virtualized card grid: only lay out rows in the viewport and
+            // request previews for visible rows (plus a small prefetch).
+            // This also avoids the old hard 400-map cap hiding maps.
+            let avail_w = ui.available_width().max(CARD_W);
+            let spacing = ui.spacing().item_spacing.x;
+            let cols = (((avail_w + spacing) / (CARD_W + spacing)).floor() as usize).max(1);
+            let total_rows = maps.len().div_ceil(cols);
+            let row_h = CARD_IMG + 40.0 + ui.spacing().item_spacing.y;
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .id_salt("local_maps_scroll")
+                .show_rows(ui, row_h, total_rows, |ui, row_range| {
+                    let prefetch_end = (row_range.end + 1).min(total_rows);
+                    for row in row_range.start..prefetch_end {
+                        let start = row * cols;
+                        let end = ((row + 1) * cols).min(maps.len());
+                        for name in &maps[start..end] {
+                            self.ensure_map_preview(ui, name);
+                        }
+                    }
+                    for row in row_range {
+                        let start = row * cols;
+                        let end = ((row + 1) * cols).min(maps.len());
+                        ui.horizontal(|ui| {
+                            for name in &maps[start..end] {
+                                self.local_map_card(ui, name);
+                            }
+                        });
                     }
                 });
-            });
+        }
 
         if let Some(sel) = self.local.map_selected.clone() {
             ui.add_space(6.0);
             ui.separator();
             self.local_map_detail(ui, &sel);
         }
-    }
-
-    fn local_maps_visible(&self, cap: usize) -> Vec<String> {
-        let filter = self.local.map_filter.to_lowercase();
-        self.usync
-            .maps
-            .iter()
-            .map(|m| m.name.clone())
-            .filter(|m| filter.is_empty() || m.to_lowercase().contains(&filter))
-            .take(cap)
-            .collect()
     }
 
     fn local_map_card(&mut self, ui: &mut egui::Ui, name: &str) {
@@ -367,10 +382,15 @@ impl LobbyApp {
                 }
             }
         } else {
+            let placeholder = if self.map_preview_failed_for(name) {
+                "no preview"
+            } else {
+                "loading…"
+            };
             painter.text(
                 img_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "loading…",
+                placeholder,
                 egui::FontId::proportional(11.0),
                 Color32::from_rgb(140, 150, 170),
             );

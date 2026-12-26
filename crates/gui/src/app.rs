@@ -1312,41 +1312,15 @@ impl LobbyApp {
                     return;
                 }
                 // A worker restart can drop in-flight preview responses;
-                // re-request anything that never arrived.
+                // re-request anything that never arrived once the new map
+                // list is known. Map previews are otherwise requested lazily
+                // for the rows visible in the map browser.
                 let stale: Vec<String> = self
                     .map_preview_requested
                     .iter()
                     .filter(|k| !self.map_previews.contains_key(*k))
                     .cloned()
                     .collect();
-                let maps: Vec<String> = self
-                    .usync
-                    .maps
-                    .iter()
-                    .map(|m| m.name.clone())
-                    .collect();
-                for key in stale {
-                    self.map_preview_requested.remove(&key);
-                    self.map_preview_pending.retain(|k| *k != key);
-                    if let Some(name) = maps.iter().find(|m| map_key(m) == key) {
-                        self.request_map_preview(name);
-                    }
-                }
-                // Maps whose preview was requested (or skipped) while the
-                // worker was still loading: request them now.
-                for name in &maps {
-                    let key = map_key(name);
-                    if self.map_previews.contains_key(&key)
-                        || self.map_preview_failed.contains(&key)
-                        || self.map_preview_requested.contains(&key)
-                    {
-                        continue;
-                    }
-                    if map_cache_png("minimap", &key).is_some() {
-                        continue;
-                    }
-                    self.request_map_preview(name);
-                }
                 self.last_good_unitsync_path = Some(data.path.clone());
                 self.usync.loaded = true;
                 self.usync.loading = false;
@@ -1368,8 +1342,20 @@ impl LobbyApp {
                 self.usync.auto_load_unitsync = false;
                 self.battle_sides.clear();
                 self.battle_sides_game = None;
-                self.clear_map_caches();
                 self.battle_map_checksum_ok = None;
+                for key in stale {
+                    self.map_preview_requested.remove(&key);
+                    self.map_preview_pending.retain(|k| *k != key);
+                    if let Some(name) = self
+                        .usync
+                        .maps
+                        .iter()
+                        .find(|m| map_key(&m.name) == key)
+                        .map(|m| m.name.clone())
+                    {
+                        self.request_map_preview(&name);
+                    }
+                }
                 self.state.log_console(format!(
                     "unitsync loaded: {} ({})",
                     data.path, data.version

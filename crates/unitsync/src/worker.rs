@@ -184,6 +184,45 @@ impl GameArchive {
     }
 }
 
+/// Find and PNG-encode a unit's build icon (`unitpics/`), preferring the
+/// explicit `buildPic` field from legacy FBI defs when present.
+fn unit_icon_b64(archive: &mut GameArchive, unit: &str, build_pic: &str) -> Option<String> {
+    let lower = unit.to_lowercase();
+    let mut candidates: Vec<String> = Vec::new();
+    let pic_owned = build_pic.trim().replace('\\', "/").to_lowercase();
+    let pic = pic_owned.trim_start_matches('/');
+    if !pic.is_empty() {
+        let file = pic.rsplit('/').next().unwrap_or(pic);
+        let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file);
+        if !file.is_empty() {
+            if pic.starts_with("unitpics/") {
+                candidates.push(pic.to_string());
+            } else {
+                candidates.push(format!("unitpics/{file}"));
+            }
+        }
+        for ext in ["dds", "tga", "png"] {
+            if !stem.is_empty() {
+                candidates.push(format!("unitpics/{stem}.{ext}"));
+            }
+        }
+    }
+    for ext in ["dds", "tga", "png"] {
+        candidates.push(format!("unitpics/{lower}.{ext}"));
+    }
+    candidates.dedup();
+    candidates.into_iter().find_map(|path| {
+        let bytes = archive.read(&path).ok()?;
+        let img = image::load_from_memory(&bytes).ok()?;
+        let rgba = img.to_rgba8();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .ok()?;
+        Some(base64::engine::general_purpose::STANDARD.encode(png))
+    })
+}
+
 struct UnitSyncLib {
     lib: Library,
     initialized: bool,
@@ -1068,59 +1107,90 @@ impl UnitSyncLib {
         }
 
         // Enumerate unit definitions directly from the game archive (zip or
-        // Rapid/SDP package): modern Spring mods ship `units/<name>.lua`.
+        // Rapid/SDP package): old TA-style mods ship `units/<name>.fbi`, newer
+        // Spring games `units/<name>.lua` (possibly in subdirectories).
         let mut archive = self.open_game_archive(game, archive)?;
-        let mut names: Vec<String> = Vec::new();
+        let mut entries: Vec<(String, String, String)> = Vec::new();
         for n in archive.names() {
-            let Some(rest) = n.strip_prefix("units/") else {
-                continue;
-            };
-            let Some(stripped) = rest.strip_suffix(".lua") else {
-                continue;
-            };
-            if stripped.contains('/') || stripped.contains('\\') || stripped.is_empty() {
+            let norm = n.replace('\\', "/");
+            let lower = norm.to_lowercase();
+            if !lower.starts_with("units/") {
                 continue;
             }
-            names.push(stripped.to_string());
+            let (kind, stripped) = if lower.ends_with(".lua") {
+                ("lua", &norm[..norm.len() - 4])
+            } else if lower.ends_with(".fbi") {
+                ("fbi", &norm[..norm.len() - 4])
+            } else {
+                continue;
+            };
+            let Some(base) = stripped.rsplit('/').next() else {
+                continue;
+            };
+            if base.is_empty() {
+                continue;
+            }
+            entries.push((n.clone(), base.to_string(), kind.to_string()));
         }
-        names.sort();
+        entries.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let mut seen_ids = std::collections::HashSet::new();
         let mut raws: Vec<(unitdefs::UnitRaw, Option<String>)> =
-            Vec::with_capacity(names.len());
-        for (idx, unit) in names.iter().enumerate() {
-            progress(idx + 1, names.len());
-            let Ok(text) = archive.read_text(&format!("units/{unit}.lua")) else {
+            Vec::with_capacity(entries.len());
+        for (idx, (path, unit, kind)) in entries.iter().enumerate() {
+            progress(idx + 1, entries.len());
+            if !seen_ids.insert(unit.to_lowercase()) {
+                continue;
+            }
+            let Ok(text) = archive.read_text(path) else {
                 continue;
             };
-            let lower = unit.to_lowercase();
-            let icon = ["unitpics/{l}.dds", "unitpics/{l}.tga", "unitpics/{l}.png", "unitpics/{u}.DDS"]
-                .iter()
-                .find_map(|tpl| {
-                    let path = tpl
-                        .replace("{l}", &lower)
-                        .replace("{u}", unit.as_str());
-                    let bytes = archive.read(&path).ok()?;
-                    let img = image::load_from_memory(&bytes).ok()?;
-                    let rgba = img.to_rgba8();
-                    let mut png = Vec::new();
-                    image::DynamicImage::ImageRgba8(rgba)
-                        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-                        .ok()?;
-                    Some(base64::engine::general_purpose::STANDARD.encode(png))
-                });
-            let Some(lua) = unitdefs::parse_unit_lua(&text) else {
+            let parsed = if kind == "fbi" {
+                unitdefs::parse_fbi_unit(unit, &text)
+            } else {
+                unitdefs::parse_unit_lua(&text).and_then(|lua| unitdefs::extract_unit(unit, &lua))
+            };
+            let Some(raw) = parsed else {
                 continue;
             };
-            let Some(raw) = unitdefs::extract_unit(unit, &lua) else {
-                continue;
-            };
+            let icon = unit_icon_b64(&mut archive, unit, &raw.build_pic);
             raws.push((raw, icon));
         }
-        if let Some(cp) = cache_path.as_ref() {
-            if let Ok(text) = std::fs::read_to_string(cp) {
-                if let Ok(units) = serde_json::from_str::<Vec<UnitInfo>>(&text) {
-                    if !units.is_empty() {
-                        progress(1, 1);
-                        return Ok(units);
+        // Resolve legacy weapon TDF references (weapon1=... in FBI defs) so
+        // DPS is available for TA-style mods like Metal Factions.
+        let weapon_tdfs: Vec<String> = archive
+            .names()
+            .into_iter()
+            .filter(|n| {
+                let l = n.to_lowercase();
+                l.ends_with(".tdf")
+                    && (l.starts_with("weapons/")
+                        || l.starts_with("weapon/")
+                        || l.starts_with("gamedata/weapons/"))
+            })
+            .collect();
+        if !weapon_tdfs.is_empty() {
+            let mut weapon_defs: std::collections::HashMap<String, (f64, f64)> =
+                std::collections::HashMap::new();
+            for path in &weapon_tdfs {
+                if let Ok(text) = archive.read_text(path) {
+                    for (name, damage, reload) in unitdefs::parse_tdf_weapons(&text) {
+                        weapon_defs.insert(name, (damage, reload));
+                    }
+                }
+            }
+            for (raw, _) in &mut raws {
+                for w in &mut raw.weapons {
+                    if w.damage <= 0.0 && w.reloadtime <= 0.0 {
+                        if let Some((damage, reload)) =
+                            weapon_defs.get(&w.name.to_lowercase())
+                        {
+                            w.damage = *damage;
+                            w.reloadtime = *reload;
+                        }
                     }
                 }
             }
@@ -1133,6 +1203,14 @@ impl UnitSyncLib {
                     .entry(opt.clone())
                     .or_default()
                     .push(raw.name.clone());
+            }
+            // Legacy FBIs and Metal Factions declare the reverse edge in
+            // CustomParams.builtBy instead of buildoptions on each builder.
+            for builder in &raw.built_by {
+                builders
+                    .entry(raw.name.clone())
+                    .or_default()
+                    .push(builder.clone());
             }
         }
         // TA-style mods (Tech Annihilation) define morphs in
@@ -1169,6 +1247,7 @@ impl UnitSyncLib {
                 let dps = unitdefs::unit_dps(&raw);
                 let mut bs = builders.get(&raw.name).cloned().unwrap_or_default();
                 bs.sort();
+                bs.dedup();
                 UnitInfo {
                     name: raw.name,
                     human: raw.human,

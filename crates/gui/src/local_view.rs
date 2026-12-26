@@ -146,8 +146,9 @@ impl LobbyApp {
         if game.is_empty() {
             return;
         }
-        if self.local.units_game == game && (!self.local.units.is_empty() || self.local.units_loading)
-        {
+        // One request per selected game: an empty result is still a completed
+        // load and must not re-request every frame (that saturates the worker).
+        if self.local.units_game == game {
             return;
         }
         let cache_dir = std::path::Path::new(&self.downloads.root)
@@ -162,8 +163,11 @@ impl LobbyApp {
             .map(|g| g.archive.clone())
             .unwrap_or_default();
         self.local.units_loading = true;
+        self.local.units_error = None;
         self.local.unit_progress = Some((0, 0));
         self.local.units_game = game.clone();
+        self.local.units.clear();
+        self.local.unit_icons.clear();
         self.local.sides.clear();
         self.unitsync.list_sides(game);
         self.unitsync
@@ -501,6 +505,18 @@ impl LobbyApp {
 
     fn local_games_tab(&mut self, ui: &mut egui::Ui) {
         self.request_units();
+        if let Some(err) = self.local.units_error.clone() {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    Color32::from_rgb(240, 140, 140),
+                    format!("Could not load units: {err}"),
+                );
+                if ui.button("Retry").clicked() {
+                    self.local.units_game.clear();
+                    self.local.units_error = None;
+                }
+            });
+        }
         if self.local.units_loading {
             let (done, total) = self.local.unit_progress.unwrap_or((0, 0));
             let frac = if total > 0 {

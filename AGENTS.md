@@ -103,6 +103,16 @@ Verify: load, maps/games counts, `map_preview`, `map_layer height/metal`,
 `OpenFileVFS`/`ReadFileVFS`; `.png` then `.bmp`), and worker crash recovery.
 The GUI decodes side pictures with the `image` crate (`png` + `bmp` features).
 
+**Never set `RUSTLOBBY_UNITSYNC_WORKER` directly to `target/debug/rustlobby`
+(or the GUI binary).** `worker_command()` executes that path as-is without
+appending `--unitsync-worker`, so every load/spawn launches another full
+RustLobby GUI window ("opening tons of lobby"). For manual worker runs either
+leave the variable unset (the binary re-execs itself with
+`--unitsync-worker`), point it at the companion `unitsync-worker` binary, or
+point it at a tiny wrapper script that runs
+`exec /path/to/rustlobby --unitsync-worker "$@"`. Prefer driving the worker
+through a test or `UnitsyncClient` without overriding the worker command.
+
 ### Validation checklist
 
 After changes:

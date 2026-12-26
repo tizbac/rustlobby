@@ -61,6 +61,7 @@ pub struct LocalBrowserUi {
     pub units: Vec<UnitInfo>,
     pub units_game: String,
     pub units_loading: bool,
+    pub units_error: Option<String>,
     pub unit_progress: Option<(usize, usize)>,
     pub unit_icons: HashMap<String, egui::TextureHandle>,
     pub replays: Vec<lobby_downloader::replays::ReplayInfo>,
@@ -103,6 +104,7 @@ impl Default for LocalBrowserUi {
             units: Vec::new(),
             units_game: String::new(),
             units_loading: false,
+            units_error: None,
             unit_progress: None,
             unit_icons: HashMap::new(),
             replays: Vec::new(),
@@ -1784,6 +1786,7 @@ impl LobbyApp {
             UnitsyncEvent::Units { game, units } => {
                 self.local.units_loading = false;
                 self.local.unit_progress = None;
+                self.local.units_error = None;
                 self.local.units = units;
                 self.local.units_game = game.clone();
                 self.local.unit_icons.clear();
@@ -1848,6 +1851,7 @@ impl LobbyApp {
                 if op == "unit_browser" {
                     self.local.units_loading = false;
                     self.local.unit_progress = None;
+                    self.local.units_error = Some(message.clone());
                     self.show_toast(format!("Game data error: {message}"));
                 }
                 if op == "load" {

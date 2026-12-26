@@ -9,8 +9,9 @@ use crossbeam_channel::unbounded;
 use egui::{Color32, RichText};
 use lobby_downloader::{
     bar_engine_result, download_http_file, download_rapid_package, download_springfiles_result,
-    extract_archive, search_bar_engines, search_rapid, search_springfiles, springfiles_dest,
-    DownloadProgress, RapidPackage, SpringFilesResult,
+    engine_asset_matches_platform, extract_archive, filter_engine_results, search_bar_engines,
+    search_rapid, search_springfiles, springfiles_dest, DownloadProgress, RapidPackage,
+    SpringFilesResult,
 };
 
 use crate::app::{
@@ -52,9 +53,13 @@ impl LobbyApp {
                     };
                     let mut results = search_bar_engines(&query).unwrap_or_default();
                     if results.is_empty() {
-                        let mut sf = search_springfiles(&query, Some(cat)).unwrap_or_default();
+                        let mut sf = filter_engine_results(
+                            search_springfiles(&query, Some(cat)).unwrap_or_default(),
+                        );
                         if sf.is_empty() {
-                            sf = search_springfiles(&query, Some("engine")).unwrap_or_default();
+                            sf = filter_engine_results(
+                                search_springfiles(&query, Some("engine")).unwrap_or_default(),
+                            );
                         }
                         results = sf;
                     }
@@ -793,9 +798,13 @@ impl LobbyApp {
                     } else {
                         "engine_linux64"
                     };
-                    let mut sf = search_springfiles(&version, Some(cat)).unwrap_or_default();
+                    let mut sf = filter_engine_results(
+                        search_springfiles(&version, Some(cat)).unwrap_or_default(),
+                    );
                     if sf.is_empty() {
-                        sf = search_springfiles(&version, Some("engine")).unwrap_or_default();
+                        sf = filter_engine_results(
+                            search_springfiles(&version, Some("engine")).unwrap_or_default(),
+                        );
                     }
                     chosen = pick_best_engine_result(&version, &sf);
                 }
@@ -1357,16 +1366,21 @@ fn pick_best_engine_result(
     version: &str,
     results: &[SpringFilesResult],
 ) -> Option<SpringFilesResult> {
+    let results: Vec<&SpringFilesResult> = results
+        .iter()
+        .filter(|r| engine_asset_matches_platform(&r.filename))
+        .collect();
     let q = version.trim().to_lowercase();
     if q.is_empty() {
-        return results.first().cloned();
+        return results.first().map(|r| (*r).clone());
     }
     let q_token = q.split_whitespace().next().unwrap_or("");
     results
         .iter()
+        .copied()
         .find(|r| r.filename.to_lowercase().contains(&q))
         .or_else(|| {
-            results.iter().find(|r| {
+            results.iter().copied().find(|r| {
                 let f = r.filename.to_lowercase();
                 r.category.to_lowercase().contains("engine")
                     && f.contains("linux")
@@ -1375,12 +1389,12 @@ fn pick_best_engine_result(
             })
         })
         .or_else(|| {
-            results.iter().find(|r| {
+            results.iter().copied().find(|r| {
                 r.version.to_lowercase().contains(q_token)
                     || r.filename.to_lowercase().contains(q_token)
             })
         })
-        .or_else(|| results.first())
+        .or_else(|| results.first().copied())
         .cloned()
 }
 

@@ -89,7 +89,7 @@ Console: lobby protocol traffic and the isolated UnitSync worker (maps, games, u
 - **Direct downloads (no pr-downloader process)**
   - SpringFiles JSON search + mirror download with resume (HTTP Range), `.part` files, MD5 verification and progress/cancel
   - Rapid protocol implemented directly: `repos.gz`, per-repo `versions.gz`, `.sdp` package parsing/validation, `pool/<xx>/<md5>.gz`, gzipped bit-array POST to `streamer.cgi`, per-file gzip/MD5/CRC32/size validation, dependency resolution by package name
-  - Engine downloads search BAR's GitHub `beyond-all-reason/spring` releases first (matching SkyLobby), then fall back to SpringFiles; archives extract to `<spring-root>/engine/<archive-name>` (7z extraction is pure Rust; `.zip` uses `unzip`)
+  - Engine downloads search BAR/RecoilEngine GitHub releases (`beyond-all-reason/RecoilEngine`) first (matching SkyLobby), selecting the archive for the binary's OS/architecture (`recoil_<tag>_amd64-linux.7z`, `recoil_<tag>_arm64-linux.7z`, `recoil_<tag>_amd64-windows.7z`), then fall back to architecture-matching SpringFiles archives; archives extract to `<spring-root>/engine/<archive-name>` (7z extraction is pure Rust; `.zip` uses `unzip`)
   - Direct URL download, progress bars, cancellation, download queue, automatic UnitSync refresh / engine rescan after completion
 - **Protocol**
   - Wire format isolated in `crates/protocol`, behind the `LobbyProtocol` trait
@@ -205,15 +205,19 @@ then `Loaded` again, proving automatic worker restart/reload.
   cargo build --release --locked --bin rustlobby
   DEB_VARIANT=debian13 ./packaging/build-deb.sh
   DEB_VARIANT=ubuntu24.04 ./packaging/build-deb.sh
+  # On arm64 (or pass ARCH=arm64):
+  ARCH=arm64 DEB_VARIANT=ubuntu24.04 ./packaging/build-deb.sh
   ```
-  Packages are written to `dist/`. The `.deb` installs
+  Packages are written to `dist/`. `ARCH` defaults to the host
+  `dpkg --print-architecture` (`amd64` or `arm64`). The `.deb` installs
   `/usr/bin/rustlobby`, `/usr/share/applications/rustlobby.desktop` and
   `/usr/share/icons/hicolor/*/apps/rustlobby.png` (plus the scalable SVG icon).
 - **Desktop launcher & icon**: `packaging/rustlobby.desktop` and
   `packaging/icons/rustlobby*.png` / `.svg`.
-- **GitHub Actions**: `.github/workflows/release.yml` builds Debian 13, Ubuntu
-  24.04 and Arch Linux packages and attaches them to the GitHub Release when a
-  `v*` tag is pushed.
+- **GitHub Actions**: `.github/workflows/release.yml` builds Debian 13 and
+  Ubuntu 24.04 packages for `amd64` and `arm64` (on native `ubuntu-24.04-arm`
+  runners), plus Arch Linux, Windows and WASM builds, and attaches them to the
+  GitHub Release when a `v*` tag is pushed.
 
 ## Browser / WASM build
 

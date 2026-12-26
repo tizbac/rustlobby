@@ -312,9 +312,34 @@ pub struct SpringFilesResult {
 }
 
 pub const BAR_SPRING_RELEASES_URL: &str =
-    "https://api.github.com/repos/beyond-all-reason/spring/releases";
+    "https://api.github.com/repos/beyond-all-reason/RecoilEngine/releases";
 
-fn bar_engine_asset_matches(filename: &str) -> bool {
+/// Architecture token used in BAR/RecoilEngine release asset names for the
+/// architecture this binary targets.
+pub fn engine_asset_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    }
+}
+
+/// OS token used in BAR/RecoilEngine release asset names for this target.
+pub fn engine_asset_os() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+/// Whether an engine archive filename is built for the given OS/arch pair.
+///
+/// Recoil/BAR names its Linux/Windows builds `<name>_<arch>-<os>.7z`
+/// (`amd64`/`arm64`), while SpringFiles packages often spell x86_64 as
+/// `linux-64` or `linux64`. Matching this explicitly keeps arm64 Linux from
+/// picking an amd64 archive (and vice versa).
+pub fn engine_asset_filename_matches(filename: &str, os: &str, arch: &str) -> bool {
     let f = filename.to_ascii_lowercase();
     if !f.ends_with(".7z") || f.contains("dbgsym") || f.contains("tracy") {
         return false;
@@ -324,22 +349,40 @@ fn bar_engine_asset_matches(filename: &str) -> bool {
     if !looks_like_engine {
         return false;
     }
-    if cfg!(windows) {
+    if os == "windows" {
         if !(f.contains("windows") || f.contains("win64") || f.contains("win32")) {
             return false;
         }
+    } else if !f.contains("linux") {
+        return false;
+    }
+    let arm = f.contains("arm64") || f.contains("aarch64");
+    let x86 = f.contains("amd64")
+        || f.contains("x86_64")
+        || f.contains("linux64")
+        || f.contains("linux-64");
+    if arch == "arm64" {
+        arm && !x86
     } else {
-        if !f.contains("linux") {
-            return false;
-        }
+        !arm
     }
-    if cfg!(target_arch = "x86_64") && (f.contains("arm64") || f.contains("aarch64")) {
-        return false;
-    }
-    if cfg!(target_arch = "aarch64") && f.contains("amd64") {
-        return false;
-    }
-    true
+}
+
+/// Whether an engine archive filename matches the binary's target platform.
+pub fn engine_asset_matches_platform(filename: &str) -> bool {
+    engine_asset_filename_matches(filename, engine_asset_os(), engine_asset_arch())
+}
+
+/// Keep only engine archives that match this binary's OS/architecture.
+pub fn filter_engine_results(results: Vec<SpringFilesResult>) -> Vec<SpringFilesResult> {
+    results
+        .into_iter()
+        .filter(|r| engine_asset_matches_platform(&r.filename))
+        .collect()
+}
+
+fn bar_engine_asset_matches(filename: &str) -> bool {
+    engine_asset_matches_platform(filename)
 }
 
 /// GitHub *API* calls are rate-limited per IP, but plain `github.com`
@@ -347,7 +390,7 @@ fn bar_engine_asset_matches(filename: &str) -> bool {
 /// deterministically as
 /// `releases/<tag>/recoil_<tag>_<arch>-<os>.7z` without any API call.
 pub const BAR_RELEASES_LATEST_URL: &str =
-    "https://github.com/beyond-all-reason/spring/releases/latest";
+    "https://github.com/beyond-all-reason/RecoilEngine/releases/latest";
 
 /// Resolve the latest BAR release tag without the rate-limited API by
 /// following the `releases/latest` redirect.
@@ -365,26 +408,27 @@ pub fn bar_latest_tag() -> Option<String> {
     }
 }
 
-/// Deterministic candidate download URLs for a BAR release tag.
-pub fn bar_asset_urls(tag: &str) -> Vec<String> {
+/// Deterministic candidate download URLs for a BAR release tag on an explicit
+/// OS/arch (exposed for tests and cross-arch verification).
+pub fn bar_asset_urls_for(tag: &str, os: &str, arch: &str) -> Vec<String> {
     let t = tag.trim();
     if t.is_empty() {
         return Vec::new();
     }
-    let os = if cfg!(windows) { "windows" } else { "linux" };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "amd64"
-    };
     let base = format!(
-        "https://github.com/beyond-all-reason/spring/releases/download/{t}"
+        "https://github.com/beyond-all-reason/RecoilEngine/releases/download/{t}"
     );
     vec![
         format!("{base}/recoil_{t}_{arch}-{os}.7z"),
         format!("{base}/spring_{t}_{arch}-{os}.7z"),
         format!("{base}/Recoil_{t}_{arch}-{os}.7z"),
     ]
+}
+
+/// Deterministic candidate download URLs for a BAR release tag, selecting the
+/// asset matching the architecture and OS this binary was built for.
+pub fn bar_asset_urls(tag: &str) -> Vec<String> {
+    bar_asset_urls_for(tag, engine_asset_os(), engine_asset_arch())
 }
 
 /// HEAD-check a candidate URL (follows redirects) without the GitHub API.
@@ -443,7 +487,7 @@ pub fn bar_engine_result(version: &str) -> Option<SpringFilesResult> {
     None
 }
 
-/// Search engine releases published on the BAR (beyond-all-reason/spring)
+/// Search engine releases published on the BAR (beyond-all-reason/RecoilEngine)
 /// GitHub releases, like SkyLobby does. Results use the same shape as
 /// SpringFiles results so the downloader/UI can treat them uniformly.
 pub fn search_bar_engines(query: &str) -> Result<Vec<SpringFilesResult>, String> {
@@ -1351,6 +1395,59 @@ mod tests {
         assert_eq!(r.mirrors.len(), 1);
         let pinned = bar_engine_result("2026.07.04").expect("pinned BAR engine result");
         assert!(pinned.filename.contains("2026.07.04"), "{}", pinned.filename);
+    }
+
+    #[test]
+    #[ignore]
+    fn bar_arm64_engine_asset_url_exists() {
+        let urls = bar_asset_urls_for("2026.11.13", "linux", "arm64");
+        assert_eq!(
+            urls[0],
+            "https://github.com/beyond-all-reason/RecoilEngine/releases/download/2026.11.13/recoil_2026.11.13_arm64-linux.7z"
+        );
+        assert!(bar_url_exists(&urls[0]), "arm64 asset not reachable: {}", urls[0]);
+    }
+
+    #[test]
+    fn bar_asset_urls_pick_target_arch() {
+        // arm64 Linux selects the arm64 release archive, not amd64.
+        let arm = bar_asset_urls_for("2026.11.13", "linux", "arm64");
+        assert_eq!(
+            arm[0],
+            "https://github.com/beyond-all-reason/RecoilEngine/releases/download/2026.11.13/recoil_2026.11.13_arm64-linux.7z"
+        );
+        let x86 = bar_asset_urls_for("2026.11.13", "linux", "amd64");
+        assert_eq!(
+            x86[0],
+            "https://github.com/beyond-all-reason/RecoilEngine/releases/download/2026.11.13/recoil_2026.11.13_amd64-linux.7z"
+        );
+        let win = bar_asset_urls_for("2026.11.13", "windows", "amd64");
+        assert_eq!(
+            win[0],
+            "https://github.com/beyond-all-reason/RecoilEngine/releases/download/2026.11.13/recoil_2026.11.13_amd64-windows.7z"
+        );
+        // Host function follows the compiled target's arch/os naming.
+        let host = bar_asset_urls("2026.11.13");
+        let expected_arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+        assert!(host[0].contains(&format!("recoil_2026.11.13_{expected_arch}-")), "{}", host[0]);
+        assert!(host[0].contains(if cfg!(windows) { "-windows.7z" } else { "-linux.7z" }), "{}", host[0]);
+    }
+
+    #[test]
+    fn engine_asset_filter_matches_platform() {
+        let arm = "recoil_2026.11.13_arm64-linux.7z";
+        let x86 = "recoil_2026.11.13_amd64-linux.7z";
+        let win = "recoil_2026.11.13_amd64-windows.7z";
+        let sf_x86 = "spring_bar_.rel2501.2025.01.6_linux-64-minimal-portable.7z";
+        assert!(engine_asset_filename_matches(arm, "linux", "arm64"));
+        assert!(!engine_asset_filename_matches(x86, "linux", "arm64"));
+        assert!(!engine_asset_filename_matches(win, "linux", "arm64"));
+        assert!(!engine_asset_filename_matches(sf_x86, "linux", "arm64"));
+        assert!(!engine_asset_filename_matches(arm, "linux", "amd64"));
+        assert!(engine_asset_filename_matches(x86, "linux", "amd64"));
+        assert!(engine_asset_filename_matches(win, "windows", "amd64"));
+        assert!(engine_asset_filename_matches(sf_x86, "linux", "amd64"));
+        assert!(!engine_asset_filename_matches("recoil_2026.11.13_amd64-linux-tracy.7z", "linux", "amd64"));
     }
 
     #[test]

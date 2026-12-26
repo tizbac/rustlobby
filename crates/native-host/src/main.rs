@@ -14,9 +14,9 @@ use std::time::Duration;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use lobby_core::{spawn_detached, write_script, LaunchSpec, LobbyClient};
 use lobby_downloader::{
-    bar_engine_result, download_rapid_package, download_springfiles_result, extract_archive,
-    search_bar_engines, search_rapid, search_springfiles, springfiles_dest, RapidPackage,
-    SpringFilesResult,
+    bar_engine_result, download_rapid_package, download_springfiles_result,
+    engine_asset_matches_platform, extract_archive, filter_engine_results, search_bar_engines,
+    search_rapid, search_springfiles, springfiles_dest, RapidPackage, SpringFilesResult,
 };
 use lobby_protocol::{ClientCommand, LobbyProtocol, SpringProtocol};
 use lobby_unitsync::{discover_engines, UnitsyncClient, WorkerOp};
@@ -83,24 +83,29 @@ fn pick_best_rapid(name: &str, packages: &[RapidPackage]) -> Option<RapidPackage
 }
 
 fn pick_engine(version: &str, results: &[SpringFilesResult]) -> Option<SpringFilesResult> {
+    let results: Vec<&SpringFilesResult> = results
+        .iter()
+        .filter(|r| engine_asset_matches_platform(&r.filename))
+        .collect();
     let q = version.trim().to_lowercase();
     let token = q.split_whitespace().next().unwrap_or("");
     results
         .iter()
+        .copied()
         .find(|r| r.filename.to_lowercase().contains(&q))
         .or_else(|| {
-            results.iter().find(|r| {
+            results.iter().copied().find(|r| {
                 let f = r.filename.to_lowercase();
                 f.contains("linux") && !f.contains("dbgsym") && !f.contains("tracy")
             })
         })
         .or_else(|| {
-            results.iter().find(|r| {
+            results.iter().copied().find(|r| {
                 r.version.to_lowercase().contains(token)
                     || r.filename.to_lowercase().contains(token)
             })
         })
-        .or_else(|| results.first())
+        .or_else(|| results.first().copied())
         .cloned()
 }
 
@@ -261,9 +266,13 @@ fn handle_download(out_tx: Sender<Value>, msg: &Value) {
                 }
                 if chosen.is_none() {
                     let cat = if cfg!(windows) { "engine_windows64" } else { "engine_linux64" };
-                    let mut sf = search_springfiles(&version, Some(cat)).unwrap_or_default();
+                    let mut sf = filter_engine_results(
+                        search_springfiles(&version, Some(cat)).unwrap_or_default(),
+                    );
                     if sf.is_empty() {
-                        sf = search_springfiles(&version, Some("engine")).unwrap_or_default();
+                        sf = filter_engine_results(
+                            search_springfiles(&version, Some("engine")).unwrap_or_default(),
+                        );
                     }
                     chosen = pick_engine(&version, &sf);
                 }
@@ -376,9 +385,13 @@ fn handle_search(out_tx: Sender<Value>, msg: &Value) {
                 let cat = if cfg!(windows) { "engine_windows64" } else { "engine_linux64" };
                 let mut items = search_bar_engines(&query).unwrap_or_default();
                 if items.is_empty() {
-                    let mut sf = search_springfiles(&query, Some(cat)).unwrap_or_default();
+                    let mut sf = filter_engine_results(
+                        search_springfiles(&query, Some(cat)).unwrap_or_default(),
+                    );
                     if sf.is_empty() {
-                        sf = search_springfiles(&query, Some("engine")).unwrap_or_default();
+                        sf = filter_engine_results(
+                            search_springfiles(&query, Some("engine")).unwrap_or_default(),
+                        );
                     }
                     items = sf;
                 }

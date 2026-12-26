@@ -11,8 +11,8 @@ permissions:
 
 jobs:
   deb:
-    name: Build ${{ matrix.variant }} .deb
-    runs-on: ubuntu-latest
+    name: Build ${{ matrix.variant }} ${{ matrix.arch }} .deb
+    runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     strategy:
       fail-fast: false
@@ -20,8 +20,20 @@ jobs:
         include:
           - variant: debian13
             image: debian:trixie-slim
+            arch: amd64
+            runner: ubuntu-latest
           - variant: ubuntu24.04
             image: ubuntu:24.04
+            arch: amd64
+            runner: ubuntu-latest
+          - variant: debian13
+            image: debian:trixie-slim
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - variant: ubuntu24.04
+            image: ubuntu:24.04
+            arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Install checkout prerequisites
         run: |
@@ -43,11 +55,12 @@ jobs:
       - name: Build .deb
         env:
           DEB_VARIANT: ${{ matrix.variant }}
+          ARCH: ${{ matrix.arch }}
         run: ./packaging/build-deb.sh
       - name: Upload .deb
         uses: actions/upload-artifact@v4
         with:
-          name: rustlobby-${{ matrix.variant }}
+          name: rustlobby-${{ matrix.variant }}-${{ matrix.arch }}
           path: dist/*.deb
           if-no-files-found: error
 

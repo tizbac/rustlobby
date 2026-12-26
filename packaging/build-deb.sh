@@ -18,7 +18,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 PACKAGE="rustlobby"
-ARCH="${ARCH:-amd64}"
+ARCH="${ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 VERSION="${VERSION:-$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)}"
 REVISION="${REVISION:-1}"
 FULL_VERSION="${VERSION}-${REVISION}${DEB_VERSION_SUFFIX:-}"

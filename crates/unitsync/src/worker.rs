@@ -182,35 +182,153 @@ impl GameArchive {
         let bytes = self.read(name)?;
         String::from_utf8(bytes).map_err(|e| e.to_string())
     }
+
+    /// Read several archive entries in one pass, building any filename index
+    /// once instead of rescanning the archive for every missing texture
+    /// candidate.
+    fn read_many(&mut self, names: &[String]) -> Vec<Option<Vec<u8>>> {
+        match self {
+            GameArchive::Zip(z) => {
+                let mut lower = std::collections::HashMap::with_capacity(z.len());
+                for i in 0..z.len() {
+                    if let Ok(f) = z.by_index(i) {
+                        lower.insert(f.name().replace('\\', "/").to_lowercase(), i);
+                    }
+                }
+                names
+                    .iter()
+                    .map(|name| {
+                        let idx = *lower.get(&name.replace('\\', "/").to_lowercase())?;
+                        let mut f = z.by_index(idx).ok()?;
+                        let mut buf = Vec::new();
+                        std::io::Read::read_to_end(&mut f, &mut buf).ok()?;
+                        Some(buf)
+                    })
+                    .collect()
+            }
+            GameArchive::Dir { root } => {
+                let files = list_dir_files(root);
+                let index: std::collections::HashMap<String, String> = files
+                    .into_iter()
+                    .map(|n| (n.to_lowercase(), n))
+                    .collect();
+                names
+                    .iter()
+                    .map(|name| {
+                        let rel = index.get(&name.replace('\\', "/").to_lowercase())?;
+                        std::fs::read(root.join(rel)).ok()
+                    })
+                    .collect()
+            }
+            GameArchive::Sdp {
+                entries,
+                lower,
+                root,
+            } => names
+                .iter()
+                .map(|name| {
+                    let idx = *lower.get(&name.replace('\\', "/").to_lowercase())?;
+                    let (_, md5) = &entries[idx];
+                    let pool = lobby_downloader::pool_file_path(root, md5).ok()?;
+                    let file = std::fs::File::open(pool).ok()?;
+                    let mut dec = flate2::read::GzDecoder::new(file);
+                    let mut buf = Vec::new();
+                    std::io::Read::read_to_end(&mut dec, &mut buf).ok()?;
+                    Some(buf)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Lowercase basename -> archive path map for `unitpics/` files, used to find
+/// icons even when a game stores them in per-faction subdirectories (TAP
+/// keeps them in `unitpics/Bow/`, `unitpics/Kern/`, ...).
+fn build_icon_index(names: &[String]) -> std::collections::HashMap<String, String> {
+    let mut index: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for n in names {
+        let norm = n.replace('\\', "/");
+        let lower = norm.to_lowercase();
+        if !lower.starts_with("unitpics/") || lower.ends_with('/') {
+            continue;
+        }
+        let Some(file) = lower.rsplit('/').next() else {
+            continue;
+        };
+        if file.is_empty() {
+            continue;
+        }
+        index
+            .entry(file.to_string())
+            .and_modify(|existing| {
+                if norm.len() < existing.len() {
+                    *existing = n.clone();
+                }
+            })
+            .or_insert_with(|| n.clone());
+    }
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_icon_index;
+
+    #[test]
+    fn icon_index_matches_nested_unitpics_basenames() {
+        let names = vec![
+            "unitpics/Bow/armaak.dds".to_string(),
+            "unitpics/Kern/corcom.dds".to_string(),
+            "unitpics/".to_string(),
+        ];
+        let icons = build_icon_index(&names);
+        assert_eq!(icons.get("armaak.dds").unwrap(), "unitpics/Bow/armaak.dds");
+        assert_eq!(icons.get("corcom.dds").unwrap(), "unitpics/Kern/corcom.dds");
+        assert!(!icons.contains_key("bow"));
+    }
 }
 
 /// Find and PNG-encode a unit's build icon (`unitpics/`), preferring the
-/// explicit `buildPic` field from legacy FBI defs when present.
-fn unit_icon_b64(archive: &mut GameArchive, unit: &str, build_pic: &str) -> Option<String> {
+/// explicit `buildPic` field from legacy FBI defs when present. Nested
+/// per-faction `unitpics/<side>/<name>.<ext>` directories are matched by
+/// basename.
+fn unit_icon_b64(
+    archive: &mut GameArchive,
+    icons: &std::collections::HashMap<String, String>,
+    unit: &str,
+    build_pic: &str,
+) -> Option<String> {
     let lower = unit.to_lowercase();
-    let mut candidates: Vec<String> = Vec::new();
-    let pic_owned = build_pic.trim().replace('\\', "/").to_lowercase();
-    let pic = pic_owned.trim_start_matches('/');
+    let mut wanted: Vec<String> = Vec::new();
+    let pic = build_pic
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_lowercase();
     if !pic.is_empty() {
-        let file = pic.rsplit('/').next().unwrap_or(pic);
-        let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file);
+        let file = pic.rsplit('/').next().unwrap_or(&pic);
         if !file.is_empty() {
-            if pic.starts_with("unitpics/") {
-                candidates.push(pic.to_string());
-            } else {
-                candidates.push(format!("unitpics/{file}"));
-            }
+            wanted.push(file.to_string());
         }
-        for ext in ["dds", "tga", "png"] {
-            if !stem.is_empty() {
-                candidates.push(format!("unitpics/{stem}.{ext}"));
+        let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file);
+        if !stem.is_empty() {
+            for ext in ["dds", "tga", "png", "bmp"] {
+                wanted.push(format!("{stem}.{ext}"));
             }
         }
     }
-    for ext in ["dds", "tga", "png"] {
-        candidates.push(format!("unitpics/{lower}.{ext}"));
+    for ext in ["dds", "tga", "png", "bmp"] {
+        wanted.push(format!("{lower}.{ext}"));
     }
-    candidates.dedup();
+    let mut candidates: Vec<String> = Vec::new();
+    for w in wanted {
+        if let Some(path) = icons.get(&w) {
+            if !candidates.contains(path) {
+                candidates.push(path.clone());
+            }
+        }
+    }
     candidates.into_iter().find_map(|path| {
         let bytes = archive.read(&path).ok()?;
         let img = image::load_from_memory(&bytes).ok()?;
@@ -1001,49 +1119,125 @@ impl UnitSyncLib {
             .map_err(|e| format!("archive {}: {e}", full.display()))
     }
 
-    /// (bytes, extension) of a unit's 3DO/DAE model.
-    fn unit_model_bytes(&self, game: &str, unit: &str) -> Result<(Vec<u8>, String), String> {
+    /// (bytes, extension) of a unit's 3DO/S3O/DAE model, preferring the
+    /// `objectname` path from the unit definition (games such as TAP keep
+    /// models in per-faction folders like `objects3d/Units/Bow/armaak.s3o`).
+    fn unit_model_bytes(
+        &self,
+        game: &str,
+        unit: &str,
+        objectname: &str,
+    ) -> Result<(Vec<u8>, String), String> {
+        fn ext_of(path: &str) -> String {
+            std::path::Path::new(path)
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        }
         let mut z = self.open_game_archive(game, "")?;
         let lower = unit.to_lowercase();
-        let candidates = [
-            format!("objects3d/{unit}.3do"),
-            format!("objects3d/{unit}.s3o"),
-            format!("objects3d/{unit}.dae"),
-            format!("objects3d/{lower}.3do"),
-            format!("objects3d/{lower}.s3o"),
-            format!("objects3d/{lower}.dae"),
-        ];
-        for c in &candidates {
-            if let Ok(buf) = z.read(c) {
-                let ext = std::path::Path::new(c)
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                return Ok((buf, ext));
+        let obj = objectname
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+            .trim_start_matches("objects3d/")
+            .to_lowercase();
+        let mut bases: Vec<String> = Vec::new();
+        if !obj.is_empty() {
+            bases.push(obj);
+        }
+        if !bases.iter().any(|b| b == &lower) {
+            bases.push(lower.clone());
+        }
+        let ext_pref = ["s3o", "3do", "dae"];
+        for base in &bases {
+            let has_model_ext = ["s3o", "3do", "dae"]
+                .iter()
+                .any(|e| base.ends_with(&format!(".{e}")));
+            if has_model_ext {
+                let path = format!("objects3d/{base}");
+                if let Ok(buf) = z.read(&path) {
+                    return Ok((buf, ext_of(&path)));
+                }
+            } else {
+                for ext in ext_pref {
+                    let path = format!("objects3d/{base}.{ext}");
+                    if let Ok(buf) = z.read(&path) {
+                        return Ok((buf, ext.to_string()));
+                    }
+                }
             }
         }
-        // fuzzy: any objects3d entry containing the unit name
-        for n in z.names() {
-            let ln = n.to_lowercase();
-            if ln.starts_with("objects3d/")
-                && ln.contains(&lower)
-                && (ln.ends_with(".3do") || ln.ends_with(".s3o") || ln.ends_with(".dae"))
-            {
-                let buf = z.read(&n)?;
-                let ext = std::path::Path::new(&n)
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                return Ok((buf, ext));
+        // Fallback: exact basename match under objects3d/ (case-insensitive),
+        // preferring S3O over legacy 3DO when a unit ships both.
+        let mut names = z.names();
+        names.retain(|n| {
+            let l = n.replace('\\', "/").to_lowercase();
+            if !l.starts_with("objects3d/") {
+                return false;
             }
+            let file = l.rsplit('/').next().unwrap_or(&l);
+            let Some((stem, ext)) = file.rsplit_once('.') else {
+                return false;
+            };
+            if !matches!(ext, "s3o" | "3do" | "dae") {
+                return false;
+            }
+            bases
+                .iter()
+                .any(|b| stem == b || stem == b.rsplit('/').next().unwrap_or(b))
+        });
+        names.sort_by_key(|n| {
+            let l = n.replace('\\', "/").to_lowercase();
+            let rank = if l.ends_with(".s3o") {
+                0
+            } else if l.ends_with(".dae") {
+                1
+            } else {
+                2
+            };
+            (rank, n.len())
+        });
+        if let Some(n) = names.first() {
+            let buf = z.read(n)?;
+            return Ok((buf, ext_of(n)));
+        }
+        // Legacy fuzzy fallback for models whose filename includes the unit
+        // name as a prefix/suffix (e.g. `armcom1.s3o`).
+        let mut fuzzy: Vec<String> = z
+            .names()
+            .into_iter()
+            .filter(|n| {
+                let l = n.replace('\\', "/").to_lowercase();
+                l.starts_with("objects3d/")
+                    && l.contains(&lower)
+                    && (l.ends_with(".s3o") || l.ends_with(".3do") || l.ends_with(".dae"))
+            })
+            .collect();
+        fuzzy.sort_by_key(|n| {
+            let l = n.to_lowercase();
+            let rank = if l.ends_with(".s3o") {
+                0
+            } else if l.ends_with(".dae") {
+                1
+            } else {
+                2
+            };
+            (rank, n.len())
+        });
+        if let Some(n) = fuzzy.first() {
+            let buf = z.read(n)?;
+            return Ok((buf, ext_of(n)));
         }
         Err(format!("no model for unit {unit}"))
     }
 
-    /// Read one file from the game archive (case-insensitive path match).
-    fn game_file_bytes(&self, game: &str, path: &str) -> Result<Vec<u8>, String> {
-        let mut z = self.open_game_archive(game, "")?;
-        z.read(path)
+    /// Read archive files (case-insensitive path match) in one archive pass.
+    fn game_files_bytes(&self, game: &str, paths: &[String]) -> Vec<Option<Vec<u8>>> {
+        match self.open_game_archive(game, "") {
+            Ok(mut z) => z.read_many(paths),
+            Err(_) => vec![None; paths.len()],
+        }
     }
 
     fn unit_browser(
@@ -1087,12 +1281,16 @@ impl UnitSyncLib {
                     })
             })
             .unwrap_or(0);
+        // Bump the cache filename whenever cached unit fields change (icons
+        // now resolve nested unitpics directories and model lookup prefers
+        // per-unit objectname paths).
+        const UNIT_CACHE_VERSION: u32 = 2;
         let cache_path = if cache_dir.trim().is_empty() {
             None
         } else {
             Some(
                 std::path::Path::new(cache_dir.trim())
-                    .join(format!("units-{checksum}.json")),
+                    .join(format!("units-v{UNIT_CACHE_VERSION}-{checksum}.json")),
             )
         };
         if let Some(cp) = cache_path.as_ref() {
@@ -1110,8 +1308,10 @@ impl UnitSyncLib {
         // Rapid/SDP package): old TA-style mods ship `units/<name>.fbi`, newer
         // Spring games `units/<name>.lua` (possibly in subdirectories).
         let mut archive = self.open_game_archive(game, archive)?;
+        let archive_names = archive.names();
+        let icon_index = build_icon_index(&archive_names);
         let mut entries: Vec<(String, String, String)> = Vec::new();
-        for n in archive.names() {
+        for n in archive_names.iter() {
             let norm = n.replace('\\', "/");
             let lower = norm.to_lowercase();
             if !lower.starts_with("units/") {
@@ -1156,7 +1356,7 @@ impl UnitSyncLib {
             let Some(raw) = parsed else {
                 continue;
             };
-            let icon = unit_icon_b64(&mut archive, unit, &raw.build_pic);
+            let icon = unit_icon_b64(&mut archive, &icon_index, unit, &raw.build_pic);
             raws.push((raw, icon));
         }
         // Resolve legacy weapon TDF references (weapon1=... in FBI defs) so
@@ -1406,9 +1606,14 @@ impl Worker {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.game_info(&name)?).map_err(|e| e.to_string())?)
             }
-            WorkerOp::UnitModel { game, unit } => {
+            WorkerOp::UnitModel {
+                game,
+                unit,
+                objectname,
+            } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
-                let bytes = lib.unit_model_bytes(&game, unit.as_str())?;
+                let bytes =
+                    lib.unit_model_bytes(&game, unit.as_str(), objectname.as_str())?;
                 Ok(json!({
                     "ext": bytes.1,
                     "bytes": base64::engine::general_purpose::STANDARD.encode(&bytes.0),
@@ -1416,12 +1621,13 @@ impl Worker {
             }
             WorkerOp::GameFiles { game, paths } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
-                let mut out = Vec::with_capacity(paths.len());
-                for path in &paths {
-                    out.push(lib.game_file_bytes(&game, path).ok().map(|b| {
-                        base64::engine::general_purpose::STANDARD.encode(b)
-                    }));
-                }
+                let files = lib.game_files_bytes(&game, &paths);
+                let out: Vec<Option<String>> = files
+                    .into_iter()
+                    .map(|b| {
+                        b.map(|b| base64::engine::general_purpose::STANDARD.encode(b))
+                    })
+                    .collect();
                 Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)
             }
             WorkerOp::UnitBrowser { game, archive, cache_dir } => {

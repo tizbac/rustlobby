@@ -1714,7 +1714,7 @@ impl LobbyApp {
                             let mut req: Vec<(String, String)> = Vec::new();
                             for n in &names {
                                 for cand in model_texture_candidates(n) {
-                                    if paths.len() >= 10 {
+                                    if paths.len() >= 128 {
                                         break;
                                     }
                                     paths.push(cand.clone());
@@ -1755,15 +1755,13 @@ impl LobbyApp {
                     }
                     seen.insert(name.clone());
                     let mut rgba = img.to_rgba8();
-                    // Many TA-style .dds exports ship an empty alpha channel;
-                    // treat them as opaque so unit textures stay visible.
-                    let amean =
-                        rgba.pixels().map(|p| p[3] as u32).sum::<u32>()
-                            / rgba.pixels().count().max(1) as u32;
-                    if amean < 8 {
-                        for p in rgba.pixels_mut() {
-                            p[3] = 255;
-                        }
+                    // Model textures are opaque in the 3DO/S3O/DAE preview.
+                    // S3O specifically stores the team-color mask in the
+                    // diffuse texture's alpha channel (and some TA .dds files
+                    // ship an empty alpha), so using it as transparency makes
+                    // most of a unit disappear.
+                    for p in rgba.pixels_mut() {
+                        p[3] = 255;
                     }
                     images.push((
                         name.clone(),
@@ -2802,15 +2800,37 @@ fn decode_rgb565(b64: &str, width: u32, height: u32) -> Result<egui::ColorImage,
 }
 
 /// Candidate archive paths for a model texture reference.
+///
+/// TA-style games (Tech Annihilation, Metal Factions) often store 3DO
+/// textures in `unittextures/tatex/` with a `00` suffix
+/// (`graynoise2` -> `unittextures/tatex/graynoise200.bmp`), while S3O models
+/// usually reference files directly under `unittextures/`. Try the direct
+/// paths first, then classic tatex variants.
 pub fn model_texture_candidates(name: &str) -> Vec<String> {
-    let n = name.trim();
-    let mut out = vec![n.to_string()];
-    let lower = n.to_lowercase();
-    out.push(format!("unittextures/{lower}"));
-    let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n);
+    let raw = name.trim().replace('\\', "/");
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let lower = raw.to_lowercase();
+    let file = lower.rsplit('/').next().unwrap_or(&lower);
+    let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file);
+    let mut out = Vec::new();
+    out.push(raw.clone());
+    if !lower.starts_with("unittextures/") && !lower.starts_with("textures/") {
+        out.push(format!("unittextures/{lower}"));
+    }
+    if file == lower {
+        for ext in ["tga", "dds", "bmp", "png"] {
+            out.push(format!("unittextures/{stem}.{ext}"));
+        }
+    }
     for ext in ["tga", "dds", "bmp", "png"] {
-        out.push(format!("unittextures/{}.{}", stem.to_lowercase(), ext));
-        out.push(format!("{}.{}", stem, ext));
+        // Classic TA texture naming: tatex/<name>00.<ext>.
+        out.push(format!("unittextures/tatex/{stem}00.{ext}"));
+        out.push(format!("unittextures/tatex/{stem}.{ext}"));
+        if !lower.contains('/') {
+            out.push(format!("{stem}.{ext}"));
+        }
     }
     out.dedup();
     out
@@ -2827,7 +2847,14 @@ pub fn start_unit_model(app: &mut LobbyApp, unit: &str) {
     app.local.model_error = None;
     app.local.model_req.clear();
     app.local.model_loading = true;
-    app.unitsync.unit_model(app.local.game.clone(), unit);
+    let objectname = app
+        .local
+        .units
+        .iter()
+        .find(|u| u.name == unit)
+        .map(|u| u.objectname.clone())
+        .unwrap_or_default();
+    app.unitsync.unit_model(app.local.game.clone(), unit, objectname);
 }
 
 /// Map metadata/preview cache in the lobby (settings) directory so lists and
@@ -2979,4 +3006,18 @@ pub fn color_image_to_png(ci: &egui::ColorImage) -> Vec<u8> {
         image::ImageFormat::Png,
     );
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_texture_candidates;
+
+    #[test]
+    fn model_texture_candidates_cover_unittextures_and_tatex() {
+        let s3o = model_texture_candidates("bow_bot_texture1.dds");
+        assert!(s3o.contains(&"unittextures/bow_bot_texture1.dds".to_string()));
+        let ta3do = model_texture_candidates("graynoise2");
+        assert!(ta3do.contains(&"unittextures/tatex/graynoise200.bmp".to_string()));
+        assert!(ta3do.contains(&"unittextures/tatex/graynoise200.tga".to_string()));
+    }
 }

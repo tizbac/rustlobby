@@ -161,7 +161,13 @@ pub enum WorkerOp {
     /// cached on disk per game checksum.
     UnitBrowser { game: String, archive: String, cache_dir: String },
     /// Raw bytes of a unit's 3DO/DAE model (objects3d/<unit>.*).
-    UnitModel { game: String, unit: String },
+    UnitModel {
+        game: String,
+        unit: String,
+        /// `objectname` from the unit definition (e.g. `Units/Bow/ARMAAK`).
+        #[serde(default)]
+        objectname: String,
+    },
     /// Raw bytes of several game archive files (textures etc.), by path.
     GameFiles { game: String, paths: Vec<String> },
     RefreshMap { name: String },
@@ -392,10 +398,16 @@ impl UnitsyncClient {
             game: game.into(),
         }));
     }
-    pub fn unit_model(&self, game: impl Into<String>, unit: impl Into<String>) {
+    pub fn unit_model(
+        &self,
+        game: impl Into<String>,
+        unit: impl Into<String>,
+        objectname: impl Into<String>,
+    ) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::UnitModel {
             game: game.into(),
             unit: unit.into(),
+            objectname: objectname.into(),
         }));
     }
     pub fn game_files(&self, game: impl Into<String>, paths: Vec<String>) {
@@ -1020,7 +1032,7 @@ fn handle_response(
                 }
             }
         }
-        WorkerOp::UnitModel { game, unit } => {
+        WorkerOp::UnitModel { game, unit, .. } => {
             match serde_json::from_value::<serde_json::Value>(resp.result) {
                 Ok(v) => {
                     let _ = evt.send(UnitsyncEvent::UnitModel {
@@ -1199,10 +1211,16 @@ mod wasm_client {
                 cache_dir: cache_dir.into(),
             });
         }
-        pub fn unit_model(&self, game: impl Into<String>, unit: impl Into<String>) {
+        pub fn unit_model(
+            &self,
+            game: impl Into<String>,
+            unit: impl Into<String>,
+            objectname: impl Into<String>,
+        ) {
             self.send_op(WorkerOp::UnitModel {
                 game: game.into(),
                 unit: unit.into(),
+                objectname: objectname.into(),
             });
         }
         pub fn game_files(&self, game: impl Into<String>, paths: Vec<String>) {

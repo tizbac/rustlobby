@@ -27,6 +27,18 @@ fn normalize_mod_name(s: &str) -> String {
         .collect()
 }
 
+/// Whether this client may launch the current battle game.
+/// Hosts launch directly; non-hosts wait until the host has entered the game
+/// (which also drives the server-side start countdown/ingame status).
+pub(crate) fn can_launch_battle(
+    am_host: bool,
+    host_ingame: bool,
+    engine_ready: bool,
+    game_running: bool,
+) -> bool {
+    !game_running && engine_ready && (am_host || host_ingame)
+}
+
 impl LobbyApp {
     pub fn battle_room_view(&mut self, ui: &mut egui::Ui) {
         let Some(cb) = self.state.current_battle.clone() else {
@@ -78,19 +90,32 @@ impl LobbyApp {
                         e.version == info.version
                             && (e.executable_path.is_some() || e.headless_path.is_some())
                     });
+                let host_ingame = self
+                    .state
+                    .users
+                    .get(&info.host)
+                    .is_some_and(|u| u.status.ingame);
+                let can_launch = can_launch_battle(
+                    cb.am_host,
+                    host_ingame,
+                    engine_ready,
+                    self.game_pid.is_some(),
+                );
                 let launch_label = if self.game_pid.is_some() {
                     "Game running..."
                 } else {
                     "Launch Game"
                 };
+                let launch_hint = if self.game_pid.is_some() {
+                    "A game process is already running from this lobby."
+                } else if !cb.am_host && !host_ingame {
+                    "Waiting for the battle host to start the game. Non-host players can only launch once the host is in-game."
+                } else {
+                    "Starts the Spring engine detached from the lobby: closing the lobby will not kill the game.\nScript is written to <spring-root>/script.txt."
+                };
                 if ui
-                    .add_enabled(
-                        self.game_pid.is_none() && engine_ready,
-                        egui::Button::new(launch_label),
-                    )
-                    .on_hover_text(
-                        "Starts the Spring engine detached from the lobby: closing the lobby will not kill the game.\nScript is written to <spring-root>/script.txt.",
-                    )
+                    .add_enabled(can_launch, egui::Button::new(launch_label))
+                    .on_hover_text(launch_hint)
                     .clicked()
                 {
                     launch_requested = true;
@@ -1363,4 +1388,24 @@ pub fn scroll_chat(
                 draw_chat_line(ui, line, my_username, use_irc, team_color);
             }
         });
+}
+
+#[cfg(test)]
+mod launch_gate_tests {
+    use super::can_launch_battle;
+
+    #[test]
+    fn host_can_launch_without_waiting_for_ingame() {
+        assert!(can_launch_battle(true, false, true, false));
+        assert!(!can_launch_battle(true, false, false, false));
+        assert!(!can_launch_battle(true, false, true, true));
+    }
+
+    #[test]
+    fn non_host_waits_for_host_ingame() {
+        assert!(!can_launch_battle(false, false, true, false));
+        assert!(can_launch_battle(false, true, true, false));
+        assert!(!can_launch_battle(false, true, false, false));
+        assert!(!can_launch_battle(false, true, true, true));
+    }
 }

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::{
     unitdefs, GameEntry, GameInfo, LoadedData, MapEntry, MapInfo, MapLayer, MapPreview, SidePicture,
-    UnitInfo, WorkerOp, WorkerRequest, WorkerResponse,
+    SkirmishAIInfo, UnitInfo, WorkerOp, WorkerRequest, WorkerResponse,
 };
 
 type InitFn = unsafe extern "C" fn(bool, i32) -> i32;
@@ -30,6 +30,8 @@ type GetMapArchiveCountFn = unsafe extern "C" fn(*const c_char) -> i32;
 type GetMapArchiveNameFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetModCountFn = unsafe extern "C" fn() -> i32;
 type GetModInfoCountFn = unsafe extern "C" fn(i32) -> i32;
+type GetSkirmishAICountFn = unsafe extern "C" fn() -> i32;
+type GetSkirmishAIInfoCountFn = unsafe extern "C" fn(i32) -> i32;
 type GetInfoKeyFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetInfoTypeFn = unsafe extern "C" fn(i32) -> *const c_char;
 type GetInfoValueStrFn = unsafe extern "C" fn(i32) -> *const c_char;
@@ -64,6 +66,16 @@ fn cstr_to_string(p: *const c_char) -> String {
         return String::new();
     }
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+fn strip_log_timestamp(line: &str) -> &str {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    if let Some(rest) = line.strip_prefix("[t=") {
+        if let Some(pos) = rest.find("] ") {
+            return rest[pos + 2..].trim();
+        }
+    }
+    line
 }
 
 /// Recursively list files under `root` with `/`-separated relative paths.
@@ -935,6 +947,148 @@ impl UnitSyncLib {
         }
     }
 
+    fn skirmish_ais(&self, game: &str) -> Result<Vec<SkirmishAIInfo>, String> {
+        let count_fn = self.get::<GetSkirmishAICountFn>(b"GetSkirmishAICount\0")?;
+        let info_count_fn =
+            self.get::<GetSkirmishAIInfoCountFn>(b"GetSkirmishAIInfoCount\0")?;
+        let add_all_fn = self.get_optional::<AddAllArchivesFn>(b"AddAllArchives\0");
+        let remove_all_fn = self.get_optional::<RemoveAllArchivesFn>(b"RemoveAllArchives\0");
+        let mut mapped = false;
+        // Lua AIs live inside the game archive; map it before querying. Engine
+        // AIs in AI/Skirmish are found without mapping anything.
+        if !game.trim().is_empty() {
+            if let (Some(add), Some(remove)) = (add_all_fn, remove_all_fn) {
+                if let Ok(index_fn) = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0") {
+                    if let Ok(archive_fn) = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0") {
+                        if let Ok(cgame) = CString::new(game) {
+                            let index = unsafe { index_fn(cgame.as_ptr()) };
+                            if index >= 0 {
+                                let archive = cstr_to_string(unsafe { archive_fn(index) });
+                                if let Ok(carchive) = CString::new(archive) {
+                                    if !carchive.as_bytes().is_empty() {
+                                        unsafe {
+                                            remove();
+                                            add(carchive.as_ptr());
+                                        }
+                                        mapped = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let result = (|| -> Result<Vec<SkirmishAIInfo>, String> {
+            let count = unsafe { count_fn() };
+            let mut out = Vec::new();
+            for i in 0..count.max(0) {
+                let n = unsafe { info_count_fn(i) };
+                if n <= 0 {
+                    continue;
+                }
+                let info = self.info_values(n);
+                let short_name = info
+                    .get("shortName")
+                    .or_else(|| info.get("shortname"))
+                    .cloned()
+                    .unwrap_or_default();
+                if short_name.trim().is_empty() {
+                    continue;
+                }
+                let version = info.get("version").cloned().unwrap_or_default();
+                let name = info
+                    .get("name")
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| short_name.clone());
+                let load_supported = info
+                    .get("loadSupported")
+                    .map(|v| {
+                        !matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "false" | "0" | "no"
+                        )
+                    })
+                    .unwrap_or(true);
+                out.push(SkirmishAIInfo {
+                    name,
+                    short_name,
+                    version,
+                    description: info.get("description").cloned().unwrap_or_default(),
+                    url: info.get("url").cloned().unwrap_or_default(),
+                    load_supported,
+                    interface_short_name: info
+                        .get("interfaceShortName")
+                        .cloned()
+                        .unwrap_or_default(),
+                    interface_version: info
+                        .get("interfaceVersion")
+                        .cloned()
+                        .unwrap_or_default(),
+                });
+            }
+            out.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then_with(|| a.version.cmp(&b.version))
+            });
+            let mut seen = std::collections::HashSet::new();
+            out.retain(|ai| seen.insert(ai.key().to_lowercase()));
+            Ok(out)
+        })();
+        if mapped {
+            if let Some(remove) = remove_all_fn {
+                unsafe { remove() };
+            }
+        }
+        result
+    }
+
+    /// Read UnitSync's own log and collect archive scan / cache failures from
+    /// the current session (after the last "LogOutput initialized" marker).
+    /// `GetNextError` only exposes the last API error, so broken or duplicate
+    /// archives reported through LOG_L never reach the lobby otherwise.
+    fn scan_log_warnings(&self, writable_data_dir: &str) -> Vec<String> {
+        let mut candidates = Vec::new();
+        if !writable_data_dir.trim().is_empty() {
+            candidates.push(
+                std::path::Path::new(writable_data_dir).join("unitsync.log"),
+            );
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("unitsync.log"));
+        }
+        let text = candidates
+            .into_iter()
+            .find_map(|p| std::fs::read_to_string(p).ok());
+        let Some(text) = text else {
+            return Vec::new();
+        };
+        let fresh = match text.rfind("LogOutput initialized") {
+            Some(pos) => &text[pos..],
+            None => text.as_str(),
+        };
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for line in fresh.lines() {
+            let msg = strip_log_timestamp(line);
+            let lower = msg.to_ascii_lowercase();
+            let is_failure = lower.contains("[as::scanarchive] unable to open archive")
+                || lower.contains("[as::scanarchive] failed to scan")
+                || lower.contains("[as::readcachedata] failed to parse archivecache")
+                || lower.contains("[as::writecachedata] failed to write to")
+                || lower.contains("failed rotating the log file")
+                || (lower.contains("[as::checkcacheddata] found a ")
+                    && lower.contains("already in"));
+            if is_failure && seen.insert(msg.to_string()) && out.len() < 32 {
+                out.push(msg.chars().take(300).collect());
+            }
+        }
+        out
+    }
+
     fn side_pictures(&self, game: &str) -> Result<Vec<SidePicture>, String> {
         let index_fn = self.get::<GetModIndexFn>(b"GetPrimaryModIndex\0")?;
         let archive_fn = self.get::<GetModArchiveFn>(b"GetPrimaryModArchive\0")?;
@@ -1493,6 +1647,13 @@ impl UnitSyncLib {
         let (writable_data_dir, data_dirs) = self.data_dirs();
         let maps = self.maps()?;
         let games = self.games()?;
+        let mut scan_warnings = self.scan_log_warnings(&writable_data_dir);
+        for err in self.next_errors() {
+            let msg = format!("UnitSync error: {err}");
+            if !scan_warnings.iter().any(|w| w == &msg) {
+                scan_warnings.push(msg);
+            }
+        }
         Ok(LoadedData {
             path: self.path.clone(),
             version,
@@ -1500,6 +1661,7 @@ impl UnitSyncLib {
             data_dirs,
             maps,
             games,
+            scan_warnings,
         })
     }
 }
@@ -1650,6 +1812,10 @@ impl Worker {
             WorkerOp::ListSidePictures { game } => {
                 let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
                 Ok(serde_json::to_value(lib.side_pictures(&game)?).map_err(|e| e.to_string())?)
+            }
+            WorkerOp::ListSkirmishAIs { game } => {
+                let lib = self.lib.as_ref().ok_or("unitsync not loaded")?;
+                Ok(serde_json::to_value(lib.skirmish_ais(&game)?).map_err(|e| e.to_string())?)
             }
             WorkerOp::RefreshMap { name } => {
                 if let Some(l) = self.lib.as_ref() {

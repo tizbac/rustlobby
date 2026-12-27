@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use crossbeam_channel::unbounded;
 use egui::{Color32, RichText};
-use lobby_core::{build_local_script, spawn_detached, write_script, LaunchSpec};
+use lobby_core::{
+    build_local_script, spawn_detached, write_script, LaunchSpec, LocalBot, BATTLE_COLOR_PALETTE,
+};
 use lobby_downloader::replays::ReplayInfo;
 
 
@@ -169,16 +171,248 @@ impl LobbyApp {
         self.local.units.clear();
         self.local.unit_icons.clear();
         self.local.sides.clear();
+        self.local.sides_game = game.clone();
         self.unitsync.list_sides(game);
         self.unitsync
             .unit_browser(self.local.game.clone(), archive, cache_dir);
+    }
+
+    /// Ask UnitSync for the skirmish AIs available for the selected game
+    /// (engine AI/Skirmish directories plus Lua AIs inside the game archive).
+    fn request_skirmish_ais(&mut self) {
+        if !self.usync.loaded {
+            return;
+        }
+        let game = self.local.game.trim().to_string();
+        if game.is_empty() {
+            return;
+        }
+        if self.local.skirmish_ais_game == game {
+            return;
+        }
+        self.local.skirmish_ais_game = game.clone();
+        self.local.skirmish_ais.clear();
+        self.local.skirmish_ais_loading = true;
+        self.local.skirmish_ais_error = None;
+        self.unitsync.list_skirmish_ais(game.clone());
+        if self.local.sides_game != game {
+            self.local.sides_game = game.clone();
+            self.local.sides.clear();
+            self.unitsync.list_sides(game);
+        }
     }
 
     fn unit_icon_texture(&self, name: &str) -> Option<egui::TextureHandle> {
         self.local.unit_icons.get(name).cloned()
     }
 
+    fn local_bots_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        let ais = self.local.skirmish_ais.clone();
+        let sides = self.local.sides.clone();
+        let game = self.local.game.clone();
+        let loading = self.local.skirmish_ais_loading;
+        let error = self.local.skirmish_ais_error.clone();
+        let bot_count = self.local.bots.len();
+        let ai_count = ais.len();
+        let mut add_bot = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Bots ({bot_count})")).strong());
+            if loading {
+                ui.spinner();
+                ui.label("Loading AIs…");
+            } else if !self.usync.loaded {
+                ui.label(RichText::new("Load game data to list AIs.").weak());
+            } else if game.is_empty() {
+                ui.label(RichText::new("Select a game to list its AIs.").weak());
+            } else if let Some(err) = &error {
+                ui.colored_label(
+                    Color32::from_rgb(240, 140, 140),
+                    format!("Could not list AIs: {err}"),
+                );
+            } else if ai_count == 0 {
+                ui.label(
+                    RichText::new("No skirmish AIs found (engine AI/Skirmish or game Lua AI).")
+                        .weak(),
+                );
+            } else {
+                ui.label(RichText::new(format!("{ai_count} AI(s) available")).weak());
+            }
+            if ui
+                .add_enabled(ai_count > 0, egui::Button::new("+ Add bot"))
+                .on_disabled_hover_text(
+                    "Select a game and wait for its skirmish AIs to load before adding a bot",
+                )
+                .clicked()
+            {
+                add_bot = true;
+            }
+            if !self.local.bots.is_empty() {
+                if ui
+                    .small_button("Clear bots")
+                    .on_hover_text("Remove all bots (play without AIs)")
+                    .clicked()
+                {
+                    self.local.bots.clear();
+                }
+            }
+        });
+        if add_bot {
+            let bots = &self.local.bots;
+            let chosen = ais
+                .iter()
+                .find(|a| a.load_supported)
+                .or_else(|| ais.first());
+            if let Some(ai) = chosen {
+                let next_team = bots
+                    .iter()
+                    .map(|b| b.team)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .min(15);
+                let next_ally = bots
+                    .iter()
+                    .map(|b| b.ally)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .min(15);
+                let mut n = bots.len() + 1;
+                let mut name = format!("AI {n}");
+                while bots
+                    .iter()
+                    .any(|b| b.name.trim().eq_ignore_ascii_case(&name))
+                {
+                    n += 1;
+                    name = format!("AI {n}");
+                }
+                let mut bot = LocalBot::new(
+                    name,
+                    ai.short_name.clone(),
+                    ai.version.clone(),
+                    next_team,
+                    next_ally,
+                );
+                bot.team_color =
+                    BATTLE_COLOR_PALETTE[(bots.len() + 1) % BATTLE_COLOR_PALETTE.len()];
+                bot.side = if sides.len() > 1 {
+                    (bots.len() + 1) as u8 % sides.len() as u8
+                } else {
+                    0
+                };
+                self.local.bots.push(bot);
+            }
+        }
+        let mut remove: Option<usize> = None;
+        for (idx, bot) in self.local.bots.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut bot.name)
+                        .desired_width(105.0)
+                        .hint_text("bot name"),
+                );
+                ui.label("AI");
+                let current_ai = ais
+                    .iter()
+                    .find(|a| {
+                        a.short_name.eq_ignore_ascii_case(bot.ai_name.trim())
+                            && a.version == bot.ai_version
+                    })
+                    .map(|a| a.label())
+                    .unwrap_or_else(|| {
+                        if bot.ai_version.trim().is_empty() {
+                            bot.ai_name.clone()
+                        } else {
+                            format!("{} ({})", bot.ai_name, bot.ai_version)
+                        }
+                    });
+                egui::ComboBox::from_id_salt(format!("local_bot_ai_{idx}"))
+                    .selected_text(current_ai)
+                    .width(165.0)
+                    .show_ui(ui, |ui| {
+                        for ai in &ais {
+                            let selected = ai.short_name.eq_ignore_ascii_case(bot.ai_name.trim())
+                                && ai.version == bot.ai_version;
+                            let mut resp = ui.selectable_label(selected, ai.label());
+                            if !ai.description.trim().is_empty() {
+                                resp = resp.on_hover_text(&ai.description);
+                            }
+                            if resp.clicked() {
+                                bot.ai_name = ai.short_name.clone();
+                                bot.ai_version = ai.version.clone();
+                            }
+                        }
+                    });
+                ui.label("Team");
+                ui.add(egui::DragValue::new(&mut bot.team).range(0..=15));
+                ui.label("Ally");
+                ui.add(egui::DragValue::new(&mut bot.ally).range(0..=15));
+                ui.label("Side");
+                if sides.is_empty() {
+                    ui.add(egui::DragValue::new(&mut bot.side).range(0..=15));
+                } else {
+                    let side_label = sides
+                        .get(bot.side as usize)
+                        .cloned()
+                        .unwrap_or_else(|| bot.side.to_string());
+                    egui::ComboBox::from_id_salt(format!("local_bot_side_{idx}"))
+                        .selected_text(side_label)
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in sides.iter().enumerate() {
+                                let sel = bot.side as usize == i;
+                                if ui.selectable_label(sel, name).clicked() {
+                                    bot.side = i.min(255) as u8;
+                                }
+                            }
+                        });
+                }
+                if ui
+                    .add(
+                        egui::Button::new("")
+                            .fill(crate::util::color_from_spring(bot.team_color))
+                            .min_size(egui::vec2(24.0, 18.0)),
+                    )
+                    .on_hover_text("Team color (click to cycle)")
+                    .clicked()
+                {
+                    let palette_idx = BATTLE_COLOR_PALETTE
+                        .iter()
+                        .position(|c| *c == bot.team_color)
+                        .map(|i| (i + 1) % BATTLE_COLOR_PALETTE.len())
+                        .unwrap_or(0);
+                    bot.team_color = BATTLE_COLOR_PALETTE[palette_idx];
+                }
+                ui.add(
+                    egui::DragValue::new(&mut bot.handicap)
+                        .range(0..=100)
+                        .prefix("handicap ")
+                        .suffix("%"),
+                );
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(idx);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            if i < self.local.bots.len() {
+                self.local.bots.remove(i);
+            }
+        }
+        if bot_count == 0 {
+            ui.label(
+                RichText::new(
+                    "No bots: the game will start as a one-player sandbox. Use \"+ Add bot\" to add skirmish AIs.",
+                )
+                .weak(),
+            );
+        }
+    }
+
     pub fn local_view(&mut self, ui: &mut egui::Ui) {
+        self.request_skirmish_ais();
         ui.heading("Single Player & Local Content");
         ui.label(
             RichText::new(
@@ -207,8 +441,17 @@ impl LobbyApp {
                             .selectable_label(self.local.game == g.name, label)
                             .clicked()
                         {
-                            self.local.game = g.name.clone();
-                            self.local.unit_selected = None;
+                            if self.local.game != g.name {
+                                self.local.game = g.name.clone();
+                                self.local.unit_selected = None;
+                                self.local.bots.clear();
+                                self.local.skirmish_ais.clear();
+                                self.local.skirmish_ais_game.clear();
+                                self.local.skirmish_ais_loading = false;
+                                self.local.skirmish_ais_error = None;
+                                self.local.sides.clear();
+                                self.local.sides_game.clear();
+                            }
                         }
                     }
                 });
@@ -251,6 +494,7 @@ impl LobbyApp {
                 "Game data not loaded: load an engine in Maps & Games to browse maps/units.",
             );
         }
+        self.local_bots_ui(ui);
         ui.add_space(4.0);
 
         // ----- Tabs -----
@@ -891,7 +1135,9 @@ impl LobbyApp {
             self.show_toast("Pick a map and a game first");
             return;
         }
-        let script = match build_local_script(&map, &game, "Player", "0") {
+        let sides = self.local.sides.clone();
+        let bots = self.local.bots.clone();
+        let script = match build_local_script(&map, &game, "Player", "0", &sides, &bots) {
             Ok(s) => s,
             Err(e) => {
                 self.show_toast(e);

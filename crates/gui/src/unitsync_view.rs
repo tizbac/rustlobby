@@ -50,6 +50,25 @@ impl LobbyApp {
         ui.label(format!("Game files directory: {}", self.downloads.root));
         ui.label(format!("Game data version: {}", if self.usync.version.is_empty() { "(not loaded)" } else { &self.usync.version }));
         ui.label(format!("Writable data dir: {}", if self.usync.data_dir.is_empty() { "(unknown)" } else { &self.usync.data_dir }));
+        if !self.usync.scan_warnings.is_empty() {
+            ui.separator();
+            ui.colored_label(
+                Color32::from_rgb(240, 140, 110),
+                RichText::new(format!(
+                    "Archive scan problems ({}) — some archives may be corrupt, unreadable or duplicated:",
+                    self.usync.scan_warnings.len()
+                ))
+                .strong(),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("usync_scan_warnings")
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    for w in &self.usync.scan_warnings {
+                        ui.label(RichText::new(w).size(11.0).monospace());
+                    }
+                });
+        }
         ui.separator();
 
         ui.horizontal(|ui| {

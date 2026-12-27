@@ -41,13 +41,17 @@ fn main() {
             match ev {
                 UnitsyncEvent::Loaded(data) => {
                     println!(
-                        "Loaded: path={} version={} maps={} games={} data={}",
+                        "Loaded: path={} version={} maps={} games={} data={} scan_warnings={}",
                         data.path,
                         data.version,
                         data.maps.len(),
                         data.games.len(),
-                        data.writable_data_dir
+                        data.writable_data_dir,
+                        data.scan_warnings.len()
                     );
+                    for w in &data.scan_warnings {
+                        println!("  ScanWarning: {w}");
+                    }
                     if saw_crash {
                         reloaded_after_crash = true;
                         saw_crash = false;
@@ -60,6 +64,8 @@ fn main() {
                         }
                         if let Some(g) = data.games.first() {
                             client.game_info(g.name.clone());
+                            client.list_skirmish_ais(g.name.clone());
+                            client.list_sides(g.name.clone());
                         }
                     }
                     if data.path != last_loaded_path {
@@ -112,6 +118,21 @@ fn main() {
                 }
                 UnitsyncEvent::SidePictures(pics) => {
                     println!("SidePictures: {}", pics.len())
+                }
+                UnitsyncEvent::SkirmishAIs { game, ais } => {
+                    println!("SkirmishAIs {game}: {}", ais.len());
+                    for ai in &ais {
+                        println!(
+                            "  AI key={} name={} short={} version={} load={} interface={} {}",
+                            ai.key(),
+                            ai.name,
+                            ai.short_name,
+                            ai.version,
+                            ai.load_supported,
+                            ai.interface_short_name,
+                            ai.interface_version
+                        );
+                    }
                 }
                 UnitsyncEvent::UnitProgress { game, done, total } => {
                     println!("UnitProgress {game}: {done}/{total}")

@@ -2,7 +2,7 @@ RustLobby web (WASM) build
 ==========================
 
 Build with `packaging/build-web.sh` or `trunk build --release` in this directory.
-The deployable output is `dist/web/` and `dist/rustlobby-web-0.0.1.zip`.
+The deployable output is `dist/web/` and `dist/rustlobby-web-0.0.2.zip`.
 
 The browser build uses the same RustLobby egui UI compiled to WebAssembly. The
 browser extension + small native host replace the desktop UnitSync worker and

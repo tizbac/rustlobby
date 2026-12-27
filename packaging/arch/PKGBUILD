@@ -1,6 +1,6 @@
 # Maintainer: Tiziano Bacocco <tizbac2@gmail.com>
 pkgname=rustlobby
-pkgver=0.0.1
+pkgver=0.0.2
 pkgrel=1
 pkgdesc="Modern Spring RTS multiplayer lobby written in Rust"
 arch=('x86_64')

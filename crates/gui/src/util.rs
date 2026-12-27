@@ -143,6 +143,32 @@ pub fn user_name_color(name: &str, is_me: bool, team_color: Option<i32>) -> Colo
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Free bytes available to the current user on the filesystem containing
+/// `path` (Unix `statvfs`). Returns `None` when unavailable/unsupported.
+pub fn free_space_bytes(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        let frsize = if st.f_frsize > 0 {
+            st.f_frsize as u64
+        } else {
+            st.f_bsize as u64
+        };
+        Some(st.f_bavail as u64 * frsize)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 pub fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = n as f64;
@@ -1108,4 +1134,13 @@ pub fn draw_map_download_progress(
         "Downloading map '{}': {}%",
         map_name, pct
     ))
+}
+
+#[cfg(all(test, unix))]
+mod disk_tests {
+    #[test]
+    fn temp_dir_free_space_is_reported() {
+        let path = std::env::temp_dir();
+        assert!(crate::util::free_space_bytes(&path).is_some());
+    }
 }

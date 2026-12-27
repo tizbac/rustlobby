@@ -7,7 +7,7 @@
 # Usage:
 #   ./packaging/build-deb.sh
 # Environment:
-#   VERSION=0.0.1          package version (defaults to workspace version)
+#   VERSION=0.0.2          package version (defaults to workspace version)
 #   REVISION=1             Debian revision
 #   DEB_VARIANT=debian13   optional suffix for the output filename
 #   OUT_DIR=dist           output directory

@@ -79,17 +79,78 @@ impl Tdf {
     }
 }
 
-/// Build a Spring `script.txt` for the current battle.
+/// One AI skirmish bot in a local (single player) game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBot {
+    pub name: String,
+    /// AI short name as reported by UnitSync (e.g. `NullAI`).
+    pub ai_name: String,
+    /// AI version (e.g. `0.1`); may be empty for AIs without a version.
+    pub ai_version: String,
+    pub team: u8,
+    pub ally: u8,
+    /// Faction/side index, resolved through the game's side list if present.
+    pub side: u8,
+    pub handicap: u8,
+    /// Spring/BGR team color (same encoding as the lobby protocol).
+    pub team_color: i32,
+}
+
+impl LocalBot {
+    pub fn new(
+        name: impl Into<String>,
+        ai_name: impl Into<String>,
+        ai_version: impl Into<String>,
+        team: u8,
+        ally: u8,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            ai_name: ai_name.into(),
+            ai_version: ai_version.into(),
+            team,
+            ally,
+            side: 0,
+            handicap: 0,
+            team_color: 0x0000_ff00,
+        }
+    }
+}
+
+fn side_name(sides: &[String], side: u8) -> String {
+    sides
+        .get(side as usize)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| side.to_string())
+}
+
+fn rgb_color(team_color: i32) -> String {
+    let (r, g, b) = decode_spring_color(team_color);
+    format!(
+        "{:.3} {:.3} {:.3}",
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0
+    )
+}
+
+/// Build a Spring `script.txt` for a local (single player) game: no lobby
+/// server, one human player plus optional AI skirmish bots. Used by the
+/// "Single Player" tab to launch Spring directly.
 ///
 /// `sides` are optional faction names from UnitSync (e.g. `Armada`, `Cortex`);
 /// if unavailable the numeric side id is used, matching SkyLobby's fallback.
-/// Start script for a local (single player) game: no lobby server, one
-/// human player. Used by the "Single Player" tab to launch Spring directly.
+/// Team and ally IDs are remapped to contiguous 0-based indices because Spring
+/// rejects team/ally references without a matching section.
 pub fn build_local_script(
     map: &str,
     game: &str,
     player: &str,
     side: &str,
+    sides: &[String],
+    bots: &[LocalBot],
 ) -> Result<String, String> {
     if map.trim().is_empty() {
         return Err("a map is required".into());
@@ -102,11 +163,41 @@ pub fn build_local_script(
     } else {
         player.trim()
     };
-    let side = if side.trim().is_empty() {
+    let player_side = if side.trim().is_empty() {
         "0"
     } else {
         side.trim()
     };
+    for bot in bots {
+        if bot.name.trim().is_empty() {
+            return Err("every bot needs a name".into());
+        }
+        if bot.ai_name.trim().is_empty() {
+            return Err(format!("bot {} has no AI selected", bot.name.trim()));
+        }
+    }
+
+    let mut used_teams: BTreeSet<u8> = BTreeSet::new();
+    used_teams.insert(0);
+    let mut used_allies: BTreeSet<u8> = BTreeSet::new();
+    used_allies.insert(0);
+    for bot in bots {
+        used_teams.insert(bot.team);
+        used_allies.insert(bot.ally);
+    }
+    let team_map: BTreeMap<u8, usize> = used_teams
+        .iter()
+        .enumerate()
+        .map(|(new, old)| (*old, new))
+        .collect();
+    let ally_map: BTreeMap<u8, usize> = used_allies
+        .iter()
+        .enumerate()
+        .map(|(new, old)| (*old, new))
+        .collect();
+    let mapped_team = |orig: u8| *team_map.get(&orig).unwrap_or(&0);
+    let mapped_ally = |orig: u8| *ally_map.get(&orig).unwrap_or(&0);
+
     let mut tdf = Tdf::new();
     tdf.section("GAME", |g| {
         g.key("HostIP", "0.0.0.0");
@@ -115,23 +206,63 @@ pub fn build_local_script(
         g.key("MapName", map);
         g.key("GameType", game);
         g.key("StartPosType", "1");
-        g.key("NumPlayers", "1");
-        g.key("NumUsers", "1");
-        g.key("NumTeams", "1");
-        g.key("NumAllyTeams", "1");
+        g.key("NumPlayers", (1 + bots.len()).to_string());
+        g.key("NumUsers", (1 + bots.len()).to_string());
+        g.key("NumTeams", team_map.len().to_string());
+        g.key("NumAllyTeams", ally_map.len().to_string());
         g.section("PLAYER0", |p| {
             p.key("Name", player);
             p.key("Spectator", "0");
             p.key("IsFromDemo", "0");
-            p.key("Team", "1");
+            p.key("Team", mapped_team(0).to_string());
         });
-        g.section("TEAM1", |t| {
-            t.key("TeamLeader", "0");
-            t.key("AllyTeam", "1");
-            t.key("RGBColor", "0.200 0.800 0.200");
-            t.key("Side", side);
-            t.key("Handicap", "0");
-        });
+        for (i, bot) in bots.iter().enumerate() {
+            g.section(&format!("AI{i}"), |a| {
+                a.key("Name", bot.name.trim());
+                a.key("ShortName", bot.ai_name.trim());
+                if !bot.ai_version.trim().is_empty() {
+                    a.key("Version", bot.ai_version.trim());
+                }
+                a.key("Team", mapped_team(bot.team).to_string());
+                a.key("Host", "0");
+                a.key("IsFromDemo", "0");
+            });
+        }
+        for (&orig_team, &new_team) in &team_map {
+            let (team_side, color, handicap) = if orig_team == 0 {
+                (player_side.to_string(), "0.200 0.800 0.200".to_string(), "0".to_string())
+            } else {
+                let bot = bots
+                    .iter()
+                    .find(|b| b.team == orig_team)
+                    .expect("team id came from a bot");
+                (
+                    side_name(sides, bot.side),
+                    rgb_color(bot.team_color),
+                    bot.handicap.to_string(),
+                )
+            };
+            let ally_orig = if orig_team == 0 {
+                0
+            } else {
+                bots.iter()
+                    .find(|b| b.team == orig_team)
+                    .map(|b| b.ally)
+                    .unwrap_or(0)
+            };
+            g.section(&format!("TEAM{new_team}"), |t| {
+                t.key("TeamLeader", "0");
+                t.key("AllyTeam", mapped_ally(ally_orig).to_string());
+                t.key("RGBColor", color);
+                t.key("Side", team_side);
+                t.key("Handicap", handicap);
+            });
+        }
+        for new_ally in 0..ally_map.len() {
+            g.section(&format!("ALLYTEAM{new_ally}"), |a| {
+                a.key("NumAllies", "0");
+            });
+        }
     });
     Ok(tdf.finish())
 }
@@ -240,6 +371,12 @@ pub fn build_start_script(state: &LobbyState, sides: &[String]) -> Result<String
                     used_allies.insert(b.status.ally);
                 }
             }
+            let ally_map: BTreeMap<u8, usize> = used_allies
+                .iter()
+                .enumerate()
+                .map(|(new, old)| (*old, new))
+                .collect();
+            let mapped_ally = |orig: u8| *ally_map.get(&orig).unwrap_or(&0);
 
             // Restrictions
             let mut restrictions: Vec<(String, String)> = Vec::new();
@@ -266,7 +403,7 @@ pub fn build_start_script(state: &LobbyState, sides: &[String]) -> Result<String
                 (humans.len() + bots.len()).to_string(),
             );
             g.key("NumTeams", team_map.len().to_string());
-            g.key("NumAllyTeams", used_allies.len().to_string());
+            g.key("NumAllyTeams", ally_map.len().to_string());
 
             let mut player_index: BTreeMap<String, usize> = BTreeMap::new();
             for (i, m) in humans.iter().enumerate() {
@@ -341,7 +478,7 @@ pub fn build_start_script(state: &LobbyState, sides: &[String]) -> Result<String
                     let (r, gch, bch) = decode_spring_color(m.team_color);
                     g.section(&format!("TEAM{new_team}"), |t| {
                         t.key("TeamLeader", leader.to_string());
-                        t.key("AllyTeam", m.status.ally.to_string());
+                        t.key("AllyTeam", mapped_ally(m.status.ally).to_string());
                         t.key(
                             "RGBColor",
                             format!(
@@ -365,7 +502,7 @@ pub fn build_start_script(state: &LobbyState, sides: &[String]) -> Result<String
                     let (r, gch, bch) = decode_spring_color(b.team_color);
                     g.section(&format!("TEAM{new_team}"), |t| {
                         t.key("TeamLeader", leader.to_string());
-                        t.key("AllyTeam", b.status.ally.to_string());
+                        t.key("AllyTeam", mapped_ally(b.status.ally).to_string());
                         t.key(
                             "RGBColor",
                             format!(
@@ -387,10 +524,10 @@ pub fn build_start_script(state: &LobbyState, sides: &[String]) -> Result<String
                 }
             }
 
-            for ally in &used_allies {
-                g.section(&format!("ALLYTEAM{ally}"), |a| {
+            for (&orig_ally, &new_ally) in &ally_map {
+                g.section(&format!("ALLYTEAM{new_ally}"), |a| {
                     a.key("NumAllies", "0");
-                    if let Some(rect) = cb.start_rects.get(ally) {
+                    if let Some(rect) = cb.start_rects.get(&orig_ally) {
                         if startpostype == 2 || startpostype == 3 {
                             a.key(
                                 "StartRectLeft",
@@ -621,6 +758,78 @@ mod tests {
         assert!(script.contains("RGBColor=0.800 0.000 0.000;"));
         assert!(script.contains("[ALLYTEAM0]"));
         assert!(script.contains("StartRectLeft=0.1000;"));
+    }
+
+    #[test]
+    fn local_script_has_valid_zero_based_teams_and_bots() {
+        let script = build_local_script(
+            "DeltaSiegeDry",
+            "BA V1",
+            "Player",
+            "Armada",
+            &["Armada".into(), "Cortex".into()],
+            &[
+                LocalBot {
+                    name: "Bot A".into(),
+                    ai_name: "NullAI".into(),
+                    ai_version: "0.1".into(),
+                    team: 3,
+                    ally: 5,
+                    side: 1,
+                    handicap: 0,
+                    team_color: 0x0000_ff00,
+                },
+                LocalBot {
+                    name: "Bot B".into(),
+                    ai_name: "NullAI".into(),
+                    ai_version: "0.1".into(),
+                    team: 3,
+                    ally: 5,
+                    side: 1,
+                    handicap: 0,
+                    team_color: 0x0000_ff00,
+                },
+            ],
+        )
+        .unwrap();
+        assert!(script.contains("NumPlayers=3;"));
+        assert!(script.contains("NumUsers=3;"));
+        assert!(script.contains("NumTeams=2;"));
+        assert!(script.contains("NumAllyTeams=2;"));
+        assert!(script.contains("[PLAYER0]"));
+        assert!(script.contains("Team=0;"));
+        assert!(script.contains("[AI0]"));
+        assert!(script.contains("[AI1]"));
+        assert!(script.contains("Name=Bot A;"));
+        assert!(script.contains("ShortName=NullAI;"));
+        assert!(script.contains("Version=0.1;"));
+        assert!(script.contains("[TEAM0]"));
+        assert!(script.contains("[TEAM1]"));
+        assert!(script.contains("AllyTeam=1;"));
+        assert!(script.contains("Side=Armada;"));
+        assert!(script.contains("Side=Cortex;"));
+        assert!(script.contains("[ALLYTEAM0]"));
+        assert!(script.contains("[ALLYTEAM1]"));
+        assert!(!script.contains("[TEAM3]"));
+        assert!(!script.contains("[ALLYTEAM5]"));
+        assert_eq!(script.matches("[ALLYTEAM1]").count(), 1);
+        // Only one TEAM section is emitted for the two bots sharing team 3.
+        assert_eq!(script.matches("[TEAM1]").count(), 1);
+    }
+
+    #[test]
+    fn local_script_without_bots_uses_zero_based_ids() {
+        let script =
+            build_local_script("DeltaSiegeDry", "BA V1", "Player", "0", &[], &[]).unwrap();
+        assert!(script.contains("NumPlayers=1;"));
+        assert!(script.contains("NumAllyTeams=1;"));
+        assert!(script.contains("[PLAYER0]"));
+        assert!(script.contains("Team=0;"));
+        assert!(script.contains("[TEAM0]"));
+        assert!(script.contains("AllyTeam=0;"));
+        assert!(script.contains("[ALLYTEAM0]"));
+        assert!(!script.contains("[TEAM1]"));
+        assert!(!script.contains("[ALLYTEAM1]"));
     }
 
     #[test]

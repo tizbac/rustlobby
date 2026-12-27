@@ -360,8 +360,17 @@ impl LobbyApp {
                     };
                 }
                 if let Some(g) = s("game") {
-                    self.local.game = g;
-                    self.local.unit_selected = None;
+                    if self.local.game != g {
+                        self.local.game = g;
+                        self.local.unit_selected = None;
+                        self.local.bots.clear();
+                        self.local.skirmish_ais.clear();
+                        self.local.skirmish_ais_game.clear();
+                        self.local.skirmish_ais_loading = false;
+                        self.local.skirmish_ais_error = None;
+                        self.local.sides.clear();
+                        self.local.sides_game.clear();
+                    }
                 }
                 if let Some(m) = s("map") {
                     self.local.map_selected = Some(m);
@@ -623,6 +632,63 @@ impl LobbyApp {
                 ChatTab::Private(u) => format!("private:{u}"),
             })
             .collect();
+        let local_bots: Vec<_> = self
+            .local
+            .bots
+            .iter()
+            .map(|b| {
+                serde_json::json!({
+                    "name": b.name,
+                    "ai_name": b.ai_name,
+                    "ai_version": b.ai_version,
+                    "team": b.team,
+                    "ally": b.ally,
+                    "side": b.side,
+                    "handicap": b.handicap,
+                    "team_color": b.team_color,
+                })
+            })
+            .collect();
+        let skirmish_ais: Vec<_> = self
+            .local
+            .skirmish_ais
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "name": a.name,
+                    "short_name": a.short_name,
+                    "version": a.version,
+                    "key": a.key(),
+                    "label": a.label(),
+                })
+            })
+            .collect();
+        let usync_json = serde_json::json!({
+            "loaded": self.usync.loaded,
+            "loading": self.usync.loading,
+            "path": self.usync.path,
+            "status": self.usync.status,
+            "version": self.usync.version,
+            "maps": self.usync.maps.len(),
+            "games": self.usync.games.len(),
+            "engines": self.usync.engines.len(),
+            "map_previews_loaded": previews_loaded.len(),
+            "map_previews_failed": self.map_preview_failed.iter().cloned().collect::<Vec<_>>(),
+            "map_layers_loaded": self.map_layers.len(),
+            "auto_download_started": self.auto_download_started.iter().cloned().collect::<Vec<_>>(),
+            "resource_downloads_running": self.resource_downloads_running.iter().cloned().collect::<Vec<_>>(),
+        });
+        let console_tail: Vec<_> = self
+            .state
+            .console
+            .iter()
+            .rev()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         serde_json::json!({
             "tab": tab,
             "connection": connection,
@@ -661,27 +727,19 @@ impl LobbyApp {
                 .map(|u| u.name.clone())
                 .collect::<Vec<_>>(),
             "local_selected_unit": self.local.unit_selected.clone(),
-            "usync": {
-                "loaded": self.usync.loaded,
-                "loading": self.usync.loading,
-                "path": self.usync.path,
-                "status": self.usync.status,
-                "version": self.usync.version,
-                "maps": self.usync.maps.len(),
-                "games": self.usync.games.len(),
-                "engines": self.usync.engines.len(),
-                "map_previews_loaded": previews_loaded.len(),
-                "map_previews_failed": self.map_preview_failed.iter().cloned().collect::<Vec<_>>(),
-                "map_layers_loaded": self.map_layers.len(),
-                "auto_download_started": self.auto_download_started.iter().cloned().collect::<Vec<_>>(),
-                "resource_downloads_running": self.resource_downloads_running.iter().cloned().collect::<Vec<_>>(),
-            },
+            "local_bots": local_bots,
+            "skirmish_ais": skirmish_ais,
+            "skirmish_ais_loading": self.local.skirmish_ais_loading,
+            "skirmish_ais_error": self.local.skirmish_ais_error,
+            "low_disk_warning": self.low_disk_warning,
+            "scan_warnings": self.usync.scan_warnings,
+            "usync": usync_json,
             "downloads": downloads,
             "active_chat": active_chat,
             "channels": channels,
             "chat_tabs": chat_tabs,
             "toast": self.toast.as_ref().map(|(m, _)| m.clone()),
-            "console_tail": self.state.console.iter().rev().take(20).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+            "console_tail": console_tail,
         })
     }
 }

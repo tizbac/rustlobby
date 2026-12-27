@@ -88,6 +88,15 @@ pub struct LocalBrowserUi {
     pub model_zoom: f32,
     pub model_req: Vec<(String, String)>,
     pub sides: Vec<String>,
+    /// Game for which `sides` was requested (independent of the unit browser).
+    pub sides_game: String,
+    /// Single-player AI skirmish bots (empty = plain sandbox game).
+    pub bots: Vec<lobby_core::LocalBot>,
+    /// Skirmish AIs reported by UnitSync for `skirmish_ais_game`.
+    pub skirmish_ais: Vec<lobby_unitsync::SkirmishAIInfo>,
+    pub skirmish_ais_game: String,
+    pub skirmish_ais_loading: bool,
+    pub skirmish_ais_error: Option<String>,
 }
 
 impl Default for LocalBrowserUi {
@@ -126,6 +135,12 @@ impl Default for LocalBrowserUi {
             model_zoom: 1.0,
             model_req: Vec::new(),
             sides: Vec::new(),
+            sides_game: String::new(),
+            bots: Vec::new(),
+            skirmish_ais: Vec::new(),
+            skirmish_ais_game: String::new(),
+            skirmish_ais_loading: false,
+            skirmish_ais_error: None,
         }
     }
 }
@@ -410,6 +425,8 @@ pub struct UnitsyncUi {
     pub scanning_engines: bool,
     pub active_engine_dir: Option<String>,
     pub auto_load_unitsync: bool,
+    /// Archive scan / cache problems reported by UnitSync during the last load.
+    pub scan_warnings: Vec<String>,
 }
 
 impl Default for UnitsyncUi {
@@ -432,6 +449,7 @@ impl Default for UnitsyncUi {
             scanning_engines: false,
             active_engine_dir: None,
             auto_load_unitsync: true,
+            scan_warnings: Vec::new(),
         }
     }
 }
@@ -639,6 +657,9 @@ pub struct LobbyApp {
     pub autostart_game: bool,
     pub auto_launch_done: bool,
     pub last_good_unitsync_path: Option<String>,
+    /// Low-disk warning for the temp/UnitSync scratch directory.
+    pub low_disk_warning: Option<String>,
+    pub last_disk_check: Option<Instant>,
 }
 
 impl LobbyApp {
@@ -743,6 +764,8 @@ impl LobbyApp {
             autostart_game: saved.autostart_game,
             auto_launch_done: false,
             last_good_unitsync_path: None,
+            low_disk_warning: None,
+            last_disk_check: None,
         };
         if app.save_credentials && !app.login_user.trim().is_empty() {
             match settings::keyring_load(&app.login_host, &app.login_port, app.login_user.trim()) {
@@ -1053,6 +1076,54 @@ impl LobbyApp {
         self.map_previews.get(&map_key(name))
     }
 
+    /// Check free space in the temp directory used by UnitSync/archives.
+    /// Runs at startup and every 30s; warns once on transition below 1 GiB.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn check_disk_space(&mut self) {
+        let due = self
+            .last_disk_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+        if !due {
+            return;
+        }
+        self.last_disk_check = Some(Instant::now());
+        self.refresh_disk_warning();
+    }
+
+    pub fn refresh_disk_warning(&mut self) {
+        #[cfg(unix)]
+        {
+            const MIN_FREE: u64 = 1024 * 1024 * 1024;
+            let dir = std::env::temp_dir();
+            let free = crate::util::free_space_bytes(&dir);
+            let warning = free
+                .filter(|free| *free < MIN_FREE)
+                .map(|free| {
+                    format!(
+                        "Low disk space: {} free in {} — UnitSync/archive extraction needs at least 1.0 GiB of scratch space; free up space or point TMPDIR elsewhere",
+                        crate::util::format_bytes(free),
+                        dir.display()
+                    )
+                });
+            if warning != self.low_disk_warning {
+                if let Some(msg) = &warning {
+                    self.state.log_console(msg.clone());
+                    self.show_toast(msg.clone());
+                } else if self.low_disk_warning.is_some() {
+                    self.state.log_console(format!(
+                        "Disk space in {} is back above 1.0 GiB",
+                        dir.display()
+                    ));
+                }
+                self.low_disk_warning = warning;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &self.low_disk_warning;
+        }
+    }
+
     pub fn show_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
     }
@@ -1336,6 +1407,26 @@ impl LobbyApp {
                 self.usync.loading = false;
                 self.usync.version = data.version.clone();
                 self.usync.data_dir = data.writable_data_dir.clone();
+                self.usync.scan_warnings = data.scan_warnings.clone();
+                self.local.skirmish_ais_game.clear();
+                self.local.skirmish_ais.clear();
+                self.local.skirmish_ais_loading = false;
+                self.local.skirmish_ais_error = None;
+                self.local.sides_game.clear();
+                if !self.usync.scan_warnings.is_empty() {
+                    self.state.log_console(format!(
+                        "unitsync reported {} archive scan problem(s):",
+                        self.usync.scan_warnings.len()
+                    ));
+                    for w in &self.usync.scan_warnings {
+                        self.state.log_console(format!("  {w}"));
+                    }
+                    self.show_toast(format!(
+                        "Game data scan finished with {} problem(s) — see Maps & Games",
+                        self.usync.scan_warnings.len()
+                    ));
+                }
+                self.refresh_disk_warning();
                 let mut seen = std::collections::HashSet::new();
                 self.usync.maps = data
                     .maps
@@ -1549,7 +1640,7 @@ impl LobbyApp {
                 }
             }
             UnitsyncEvent::Sides { game, sides } => {
-                if self.local.units_game == game {
+                if self.local.units_game == game || self.local.sides_game == game {
                     self.local.sides = sides.clone();
                 }
                 if self.state.current_battle_info().map(|i| i.mod_name.as_str()) == Some(game.as_str()) {
@@ -1586,6 +1677,17 @@ impl LobbyApp {
                 self.state.log_console(format!(
                     "loaded {} side pictures for battle game",
                     self.battle_side_pictures.len()
+                ));
+            }
+            UnitsyncEvent::SkirmishAIs { game, ais } => {
+                if self.local.skirmish_ais_game == game {
+                    self.local.skirmish_ais_loading = false;
+                    self.local.skirmish_ais_error = None;
+                    self.local.skirmish_ais = ais;
+                }
+                self.state.log_console(format!(
+                    "loaded {} skirmish AI(s) for {game}",
+                    self.local.skirmish_ais.len()
                 ));
             }
             UnitsyncEvent::RefreshedMap(entry) => {
@@ -1829,6 +1931,7 @@ impl LobbyApp {
                 self.usync.loading = false;
                 self.usync.maps.clear();
                 self.usync.games.clear();
+                self.usync.scan_warnings.clear();
                 self.usync.status = "Unloaded".into();
             }
             UnitsyncEvent::Crashed(msg) => {
@@ -1859,6 +1962,10 @@ impl LobbyApp {
                     self.local.unit_progress = None;
                     self.local.units_error = Some(message.clone());
                     self.show_toast(format!("Game data error: {message}"));
+                }
+                if op == "list_skirmish_ais" {
+                    self.local.skirmish_ais_loading = false;
+                    self.local.skirmish_ais_error = Some(message.clone());
                 }
                 if op == "load" {
                     self.usync.loading = false;
@@ -2173,6 +2280,9 @@ impl LobbyApp {
             }
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_disk_space();
+
         // Clear expired toast.
         if let Some((_, t)) = &self.toast {
             if t.elapsed() > Duration::from_secs(7) {
@@ -2191,6 +2301,39 @@ impl LobbyApp {
                 reply: Some(payload),
             });
         }
+    }
+
+    fn warning_banner(&mut self, ui: &mut egui::Ui) {
+        let disk = self.low_disk_warning.clone();
+        let scan = self.usync.scan_warnings.clone();
+        if disk.is_none() && scan.is_empty() {
+            return;
+        }
+        egui::Panel::top("warning_banner").show(ui, |ui| {
+            if let Some(msg) = disk {
+                ui.colored_label(
+                    Color32::from_rgb(245, 170, 70),
+                    RichText::new(msg).strong(),
+                );
+            }
+            if !scan.is_empty() {
+                let first = scan.first().cloned().unwrap_or_default();
+                let extra = if scan.len() > 1 {
+                    format!(" (+{} more)", scan.len() - 1)
+                } else {
+                    String::new()
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        Color32::from_rgb(240, 120, 100),
+                        format!("UnitSync archive scan problems:{extra} {first}"),
+                    );
+                    if ui.small_button("Show").clicked() {
+                        self.main_tab = MainTab::Unitsync;
+                    }
+                });
+            }
+        });
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -2238,10 +2381,14 @@ impl LobbyApp {
                         }
                     }
                     if let Some((msg, _)) = self.toast.clone() {
-                        ui.label(
-                            egui::RichText::new(msg)
-                                .color(egui::Color32::from_rgb(245, 200, 110)),
-                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&msg)
+                                    .color(egui::Color32::from_rgb(245, 200, 110)),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(msg);
                     }
                 });
             });
@@ -2561,6 +2708,17 @@ impl LobbyApp {
             self.show_toast("Battle info is not available");
             return;
         };
+        if !cb.am_host {
+            let host_ingame = self
+                .state
+                .users
+                .get(&info.host)
+                .is_some_and(|u| u.status.ingame);
+            if !host_ingame {
+                self.show_toast("Waiting for the battle host to start the game");
+                return;
+            }
+        }
         if self.game_pid.is_some() {
             self.show_toast("A game process is already running from this lobby");
             return;
@@ -2666,6 +2824,17 @@ impl LobbyApp {
             self.show_toast("Battle info is not available");
             return Ok(());
         };
+        if !cb.am_host {
+            let host_ingame = self
+                .state
+                .users
+                .get(&info.host)
+                .is_some_and(|u| u.status.ingame);
+            if !host_ingame {
+                self.show_toast("Waiting for the battle host to start the game");
+                return Ok(());
+            }
+        }
         if self.game_pid.is_some() {
             self.show_toast("A game process is already running from this lobby");
             return Ok(());
@@ -2761,6 +2930,7 @@ impl eframe::App for LobbyApp {
         self.process_control_commands(&ctx);
         self.poll_background(&ctx);
         self.top_bar(ui);
+        self.warning_banner(ui);
         self.side_bar(ui);
         self.central(ui);
         self.modals(&ctx);
@@ -2783,6 +2953,9 @@ impl eframe::App for LobbyApp {
             }
             if self.state.logged_in && self.state.login_complete {
                 consider(Duration::from_secs(30).saturating_sub(self.last_ping_at.elapsed()));
+            }
+            if let Some(t) = self.last_disk_check {
+                consider(Duration::from_secs(30).saturating_sub(t.elapsed()));
             }
             if let Some(d) = next {
                 if d.is_zero() {

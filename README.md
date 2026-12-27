@@ -75,17 +75,23 @@ Console: lobby protocol traffic and the isolated UnitSync worker (maps, games, u
   - Battle list uses consistent fixed-width rows with per-battle map preview thumbnails and a detail panel with a larger map preview
   - Battle room: 4-tab map preview (Map with start-box overlay, Heightmap, Metalmap, 3D heightfield rendered from heightmap geometry + minimap texture with rotate/zoom), host can drag on the Map tab to draw start boxes; player table (team, ally, color palette, ready, play/spectate, handicap), bot add/remove/update, script tags/mod settings, start rectangles, host lock/map change, map-picking from UnitSync
   - Host controls: kick, ring, force team/ally/color, force spectator, handicap
-  - Game launch from the Battle Room: writes `<spring-root>/script.txt` (players, teams, bots, start rects, restrictions, map/mod options, side names from UnitSync) and spawns the engine **detached** from the lobby (`setsid()` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows, stdio redirected to `rustlobby-spring.log`) so closing or crashing the lobby does not kill the running game. The lobby reports `MYSTATUS` ingame/back automatically.
+  - Game launch from the Battle Room: writes `<spring-root>/script.txt` (players, teams, bots, start rects, restrictions, map/mod options, side names from UnitSync) and spawns the engine **detached** from the lobby (`setsid()` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows, stdio redirected to `rustlobby-spring.log`) so closing or crashing the lobby does not kill the running game. The lobby reports `MYSTATUS` ingame/back automatically. The host can launch immediately; non-host players wait until the host is in-game (the Launch button stays disabled until then).
   - Resource status in battle room (map/game/engine installed or missing) with direct download buttons
   - Missing map previews show a clickable download icon in the battle list, battle detail, host dialog and battle room (preview is shown when installed)
   - Missing games show a clickable "Download game" button in the battle list Game column and battle detail panel
   - Joining a battle automatically downloads a missing map and game/mod (SpringFiles map search; Rapid with SpringFiles fallback for games)
+- **Single Player (local launch)**
+  - Launch installed maps/games directly without a lobby, with optional skirmish bots
+  - Bot setup: add/remove bots, choose AI from UnitSync (`AI/Skirmish` engine AIs and game Lua AIs with description tooltips), edit name, team, ally, side/faction, team color and handicap
+  - Generated Spring script uses contiguous 0-based team/ally IDs (avoids `invalid Team.Allyteam in GameSetup script`) with `[TEAMn]`, `[ALLYTEAMn]` and `[AIn]` sections matching the player/bot setup
 - **Isolated UnitSync**
   - `libunitsync.so` is **never loaded into the lobby process**
   - The lobby spawns a separate worker process (`rustlobby --unitsync-worker`, or `RUSTLOBBY_UNITSYNC_WORKER`) and talks JSON-lines over stdin/stdout
   - Worker crash is reported to the UI; the lobby stays alive and the worker is automatically restarted and the last library reloaded (with crash-loop protection)
   - Map list, game/mod list, map/game info and checksums (computed lazily on selection; initial load skips expensive checksums of every archive)
   - **Multiple installed engines** (`<spring-root>/engine/<name>` and `<spring-root>/engine/<platform>/<name>`), detected like SkyLobby via `spring-headless --sync-version` / `spring --version`; engines are listed in the UnitSync tab and host dialog and each can load its own `libunitsync.so`
+  - Archive scan/cache problems (corrupt/unreadable/duplicate archives, failed cache reads/writes) reported by UnitSync are collected from its log and shown in Maps & Games plus a warning banner with a Show shortcut
+  - Low free-space warning in the temp scratch directory (below 1 GiB on Unix) warns before UnitSync initialization or archive extraction fails
 - **Direct downloads (no pr-downloader process)**
   - SpringFiles JSON search + mirror download with resume (HTTP Range), `.part` files, MD5 verification and progress/cancel
   - Rapid protocol implemented directly: `repos.gz`, per-repo `versions.gz`, `.sdp` package parsing/validation, `pool/<xx>/<md5>.gz`, gzipped bit-array POST to `streamer.cgi`, per-file gzip/MD5/CRC32/size validation, dependency resolution by package name

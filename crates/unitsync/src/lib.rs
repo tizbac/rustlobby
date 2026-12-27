@@ -55,6 +55,49 @@ pub struct GameEntry {
     pub description: String,
 }
 
+/// One skirmish AI reported by UnitSync (engine AI/Skirmish dir or Lua AI in
+/// the currently mapped game archive).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SkirmishAIInfo {
+    pub name: String,
+    pub short_name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub load_supported: bool,
+    #[serde(default)]
+    pub interface_short_name: String,
+    #[serde(default)]
+    pub interface_version: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl SkirmishAIInfo {
+    pub fn key(&self) -> String {
+        if self.version.trim().is_empty() {
+            self.short_name.clone()
+        } else {
+            format!("{}|{}", self.short_name, self.version)
+        }
+    }
+
+    pub fn label(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.key()
+        } else if self.version.trim().is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.version)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapPreview {
     pub name: String,
@@ -141,6 +184,10 @@ pub struct LoadedData {
     pub data_dirs: Vec<String>,
     pub maps: Vec<MapEntry>,
     pub games: Vec<GameEntry>,
+    /// Archive scan failures/warnings detected in UnitSync's log (broken
+    /// archives, duplicate archives ignored, failed cache read/write, ...).
+    #[serde(default)]
+    pub scan_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +204,8 @@ pub enum WorkerOp {
     GameInfo { name: String },
     ListSides { game: String },
     ListSidePictures { game: String },
+    /// Enumerate skirmish AIs (engine AIs plus Lua AIs from the game archive).
+    ListSkirmishAIs { game: String },
     /// Full unit browser data for a game (definitions, icons, builders),
     /// cached on disk per game checksum.
     UnitBrowser { game: String, archive: String, cache_dir: String },
@@ -237,6 +286,7 @@ pub enum UnitsyncEvent {
     GameInfo(GameInfo),
     Sides { game: String, sides: Vec<String> },
     SidePictures(Vec<SidePicture>),
+    SkirmishAIs { game: String, ais: Vec<SkirmishAIInfo> },
     /// Progress of the unit browser data load (0..=total).
     UnitProgress { game: String, done: usize, total: usize },
     Units { game: String, units: Vec<UnitInfo> },
@@ -425,6 +475,11 @@ impl UnitsyncClient {
     }
     pub fn list_side_pictures(&self, game: impl Into<String>) {
         let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListSidePictures {
+            game: game.into(),
+        }));
+    }
+    pub fn list_skirmish_ais(&self, game: impl Into<String>) {
+        let _ = self.tx.send(ManagerMsg::Request(WorkerOp::ListSkirmishAIs {
             game: game.into(),
         }));
     }
@@ -1062,6 +1117,22 @@ fn handle_response(
                 }
             }
         }
+        WorkerOp::ListSkirmishAIs { game } => {
+            match serde_json::from_value::<Vec<SkirmishAIInfo>>(resp.result) {
+                Ok(ais) => {
+                    let _ = evt.send(UnitsyncEvent::SkirmishAIs {
+                        game: game.clone(),
+                        ais,
+                    });
+                }
+                Err(e) => {
+                    let _ = evt.send(UnitsyncEvent::Error {
+                        op: "list_skirmish_ais".into(),
+                        message: format!("invalid response: {e}"),
+                    });
+                }
+            }
+        }
         WorkerOp::UnitModel { game, unit, .. } => {
             match serde_json::from_value::<serde_json::Value>(resp.result) {
                 Ok(v) => {
@@ -1148,6 +1219,7 @@ fn op_name(op: &WorkerOp) -> &'static str {
         WorkerOp::GameInfo { .. } => "game_info",
         WorkerOp::ListSides { .. } => "list_sides",
         WorkerOp::ListSidePictures { .. } => "list_side_pictures",
+        WorkerOp::ListSkirmishAIs { .. } => "list_skirmish_ais",
         WorkerOp::UnitBrowser { .. } => "unit_browser",
         WorkerOp::UnitModel { .. } => "unit_model",
         WorkerOp::GameFiles { .. } => "game_files",
@@ -1228,6 +1300,9 @@ mod wasm_client {
         }
         pub fn list_side_pictures(&self, game: impl Into<String>) {
             self.send_op(WorkerOp::ListSidePictures { game: game.into() });
+        }
+        pub fn list_skirmish_ais(&self, game: impl Into<String>) {
+            self.send_op(WorkerOp::ListSkirmishAIs { game: game.into() });
         }
         pub fn refresh_map(&self, name: impl Into<String>) {
             self.send_op(WorkerOp::RefreshMap { name: name.into() });

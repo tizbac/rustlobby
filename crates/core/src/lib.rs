@@ -8,6 +8,7 @@ pub mod state;
 
 pub use game::{
     build_local_script, build_start_script, spawn_detached, write_script, LaunchSpec, LaunchedGame,
+    LocalBot,
 };
 pub use irc::{parse_irc, strip_irc, IrcSpan, IRC_PALETTE};
 pub use lobby_protocol::{

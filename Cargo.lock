@@ -1937,7 +1937,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lobby-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-downloader"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-protocol"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64",
  "md-5",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-unitsync"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-web-bridge"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "js-sys",
  "serde_json",
@@ -3077,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "rustlobby"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64",
  "chrono",
@@ -3088,6 +3088,7 @@ dependencies = [
  "image",
  "js-sys",
  "keyring",
+ "libc",
  "lobby-core",
  "lobby-downloader",
  "lobby-protocol",
@@ -3105,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "rustlobby-native-host"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "crossbeam-channel",
  "lobby-core",

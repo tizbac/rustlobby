@@ -317,10 +317,40 @@ fn worker_command() -> Command {
     cmd
 }
 
+/// Channel sender that notifies the UI event loop after enqueuing an event.
+#[derive(Clone)]
+struct EventSender {
+    tx: Sender<UnitsyncEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl EventSender {
+    fn send(&self, ev: UnitsyncEvent) -> Result<(), crossbeam_channel::SendError<UnitsyncEvent>> {
+        let result = self.tx.send(ev);
+        if result.is_ok() {
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+        }
+        result
+    }
+}
+
 impl UnitsyncClient {
     pub fn spawn() -> Self {
+        Self::spawn_with_optional_wake(None)
+    }
+
+    /// Spawn a client whose manager thread wakes the given callback whenever
+    /// an event is queued for the UI.
+    pub fn spawn_with_wake(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::spawn_with_optional_wake(Some(wake))
+    }
+
+    fn spawn_with_optional_wake(wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let (tx, rx_msg) = unbounded::<ManagerMsg>();
         let (evt_tx, evt_rx) = unbounded::<UnitsyncEvent>();
+        let evt_tx = EventSender { tx: evt_tx, wake };
         let mgr_tx = tx.clone();
         thread::Builder::new()
             .name("unitsync-manager".into())
@@ -478,7 +508,7 @@ struct ManagerState {
     stderr_tail: Arc<std::sync::Mutex<String>>,
 }
 
-fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: Sender<UnitsyncEvent>) {
+fn manager_loop(tx: Sender<ManagerMsg>, rx: Receiver<ManagerMsg>, evt: EventSender) {
     let mut st = ManagerState {
         worker: None,
         generation: 0,
@@ -693,7 +723,7 @@ fn start_explicit_load(
     tx: &Sender<ManagerMsg>,
     st: &mut ManagerState,
     path: String,
-    evt: &Sender<UnitsyncEvent>,
+    evt: &EventSender,
 ) {
     // A new explicit load supersedes any pending state from the previous
     // engine/worker.
@@ -734,7 +764,7 @@ fn handle_worker_exit(
     tx: &Sender<ManagerMsg>,
     st: &mut ManagerState,
     reason: &str,
-    evt: &Sender<UnitsyncEvent>,
+    evt: &EventSender,
 ) {
     if let Some(mut w) = st.worker.take() {
         let _ = w.child.wait();
@@ -811,7 +841,7 @@ fn handle_worker_exit(
     }
 }
 
-fn start_restore(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>) {
+fn start_restore(st: &mut ManagerState, evt: &EventSender) {
     let Some(path) = st.last_load.clone() else {
         return;
     };
@@ -830,7 +860,7 @@ fn start_restore(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>) {
     }
 }
 
-fn send_op(st: &mut ManagerState, op: WorkerOp, evt: &Sender<UnitsyncEvent>) {
+fn send_op(st: &mut ManagerState, op: WorkerOp, evt: &EventSender) {
     let id = st.next_id;
     st.next_id += 1;
     st.pending.insert(id, op.clone());
@@ -862,7 +892,7 @@ fn write_request(st: &mut ManagerState, id: u64, op: &WorkerOp) -> anyhow::Resul
     Ok(())
 }
 
-fn fail_deferred(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>, message: &str) {
+fn fail_deferred(st: &mut ManagerState, evt: &EventSender, message: &str) {
     while let Some(op) = st.deferred.pop_front() {
         let _ = evt.send(UnitsyncEvent::Error {
             op: op_name(&op).to_string(),
@@ -874,7 +904,7 @@ fn fail_deferred(st: &mut ManagerState, evt: &Sender<UnitsyncEvent>, message: &s
 fn handle_response(
     st: &mut ManagerState,
     resp: WorkerResponse,
-    evt: &Sender<UnitsyncEvent>,
+    evt: &EventSender,
     tx: &Sender<ManagerMsg>,
 ) {
     let Some(op) = st.pending.remove(&resp.id) else {
@@ -1159,6 +1189,9 @@ mod wasm_client {
         pub fn spawn() -> Self {
             lobby_web_bridge::init();
             Self
+        }
+        pub fn spawn_with_wake(_wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+            Self::spawn()
         }
         fn send_op(&self, op: WorkerOp) {
             if let Ok(op_val) = serde_json::to_value(&op) {

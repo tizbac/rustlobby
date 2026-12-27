@@ -30,6 +30,7 @@ impl LobbyApp {
         let root = PathBuf::from(&self.downloads.root);
         self.downloads.search.token = self.downloads.search.token.wrapping_add(1);
         let token = self.downloads.search.token;
+        let wake = self.wake.clone();
         let (tx, rx) = unbounded::<SearchMsg>();
         self.downloads.search.rx = Some(rx);
         self.downloads.search.searching = true;
@@ -71,6 +72,7 @@ impl LobbyApp {
                 }
             };
             let _ = tx.send(SearchMsg::Done { token, result });
+            wake();
         });
     }
 

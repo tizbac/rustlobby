@@ -827,10 +827,12 @@ impl LobbyApp {
             return;
         }
         let root = PathBuf::from(&self.downloads.root);
+        let wake = self.wake.clone();
         let (tx, rx) = unbounded::<Vec<ReplayInfo>>();
         std::thread::spawn(move || {
             let list = lobby_downloader::replays::list_replays(&root);
             let _ = tx.send(list);
+            wake();
         });
         self.local.replay_scan_rx = Some(rx);
         self.local.replays_scanning = true;

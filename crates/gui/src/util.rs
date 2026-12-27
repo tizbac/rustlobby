@@ -2,10 +2,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use crossbeam_channel::{SendError, Sender};
 use egui::{Color32, RichText};
 use lobby_core::{parse_irc, strip_irc, ChatKind, ChatLine, IRC_PALETTE};
 use lobby_protocol::StartRect;
+
+/// Callback used to wake the UI event loop from background threads.
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+/// Sender wrapper that wakes the UI event loop after successfully queueing a
+/// message, so idle windows do not need a periodic repaint poll.
+pub struct WakeSender<T> {
+    tx: Sender<T>,
+    wake: WakeFn,
+}
+
+impl<T> Clone for WakeSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            wake: self.wake.clone(),
+        }
+    }
+}
+
+impl<T> WakeSender<T> {
+    pub fn new(tx: Sender<T>, wake: WakeFn) -> Self {
+        Self { tx, wake }
+    }
+
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        let result = self.tx.send(value);
+        if result.is_ok() {
+            (self.wake)();
+        }
+        result
+    }
+}
 
 /// User-specific default content directory for game files.
 ///

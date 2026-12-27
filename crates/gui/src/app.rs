@@ -11,7 +11,7 @@ use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui::{self, Color32, RichText};
 use lobby_core::{
     build_start_script, spawn_detached, write_script, ClientCommand, ConnectionState, LaunchSpec,
@@ -26,7 +26,7 @@ use lobby_unitsync::{
 use base64::Engine as _;
 
 use crate::settings::{self, AppSettings};
-use crate::util::{default_spring_root, setup_style};
+use crate::util::{default_spring_root, setup_style, WakeFn, WakeSender};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTab {
@@ -236,7 +236,7 @@ pub struct DownloadsUi {
     pub search: SearchUi,
     pub jobs: Vec<DownloadJob>,
     pub next_job_id: u64,
-    pub event_tx: Sender<DownloadMsg>,
+    pub event_tx: WakeSender<DownloadMsg>,
     pub event_rx: Receiver<DownloadMsg>,
     pub direct_url: String,
     pub direct_filename: String,
@@ -244,14 +244,14 @@ pub struct DownloadsUi {
 }
 
 impl DownloadsUi {
-    pub fn new(root: String) -> Self {
+    pub fn new(root: String, wake: WakeFn) -> Self {
         let (event_tx, event_rx) = unbounded();
         Self {
             root,
             search: SearchUi::default(),
             jobs: Vec::new(),
             next_job_id: 1,
-            event_tx,
+            event_tx: WakeSender::new(event_tx, wake),
             event_rx,
             direct_url: String::new(),
             direct_filename: String::new(),
@@ -606,9 +606,11 @@ pub struct LobbyApp {
     pub battle_sides: Vec<String>,
     pub battle_sides_game: Option<String>,
     pub battle_side_pictures: HashMap<String, egui::TextureHandle>,
-    pub game_event_tx: Sender<GameExitMsg>,
+    pub game_event_tx: WakeSender<GameExitMsg>,
     pub game_event_rx: Receiver<GameExitMsg>,
     pub game_pid: Option<u32>,
+    /// Wakes the native egui event loop from background threads.
+    pub wake: WakeFn,
 
     pub save_credentials: bool,
     pub credential_message: Option<String>,
@@ -642,10 +644,12 @@ pub struct LobbyApp {
 impl LobbyApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_style(&cc.egui_ctx);
+        let wake_ctx = cc.egui_ctx.clone();
+        let wake: WakeFn = Arc::new(move || wake_ctx.request_repaint());
         let protocol: Arc<dyn LobbyProtocol> = Arc::new(SpringProtocol::new());
-        let client = LobbyClient::new(protocol.clone());
+        let client = LobbyClient::new_with_wake(protocol.clone(), wake.clone());
         let state = LobbyState::new();
-        let unitsync = UnitsyncClient::spawn();
+        let unitsync = UnitsyncClient::spawn_with_wake(wake.clone());
         let saved = AppSettings::load();
         let root = if saved.spring_root.trim().is_empty() {
             default_spring_root()
@@ -668,7 +672,8 @@ impl LobbyApp {
         let mut state = state;
         state.auto_accept_join_requests = saved.auto_accept_join_requests;
         state.join_battle_as_player = saved.join_battle_as_player;
-        let (game_event_tx, game_event_rx) = unbounded();
+        let (game_event_tx_raw, game_event_rx) = unbounded();
+        let game_event_tx = WakeSender::new(game_event_tx_raw, wake.clone());
         let mut app = Self {
             protocol,
             client,
@@ -693,7 +698,7 @@ impl LobbyApp {
             battle_list: BattleListUi::default(),
             host_form: HostBattleForm::default(),
             battle_room: BattleRoomUi::default(),
-            downloads: DownloadsUi::new(root.to_string_lossy().into_owned()),
+            downloads: DownloadsUi::new(root.to_string_lossy().into_owned(), wake.clone()),
             usync,
             local: LocalBrowserUi::default(),
             console_filter: String::new(),
@@ -710,6 +715,7 @@ impl LobbyApp {
             game_event_tx,
             game_event_rx,
             game_pid: None,
+            wake,
             save_credentials: saved.save_credentials,
             credential_message: None,
             map_previews: HashMap::new(),
@@ -1064,10 +1070,12 @@ impl LobbyApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
         let root = PathBuf::from(&self.downloads.root);
+        let wake = self.wake.clone();
         let (tx, rx) = unbounded::<Vec<EngineInfo>>();
         std::thread::spawn(move || {
             let engines = discover_engines(&root);
             let _ = tx.send(engines);
+            wake();
         });
         self.usync.engine_scan_rx = Some(rx);
         self.usync.scanning_engines = true;
@@ -2756,7 +2764,34 @@ impl eframe::App for LobbyApp {
         self.side_bar(ui);
         self.central(ui);
         self.modals(&ctx);
+        #[cfg(target_arch = "wasm32")]
         ctx.request_repaint_after(Duration::from_millis(100));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Native background threads call `self.wake` whenever events are
+            // queued. Only schedule delayed repaints for timers that need to
+            // fire while the lobby is idle.
+            let mut next: Option<Duration> = None;
+            let mut consider = |d: Duration| {
+                next = Some(match next {
+                    Some(current) => current.min(d),
+                    None => d,
+                });
+            };
+            if let Some((_, since)) = &self.toast {
+                consider(Duration::from_secs(7).saturating_sub(since.elapsed()));
+            }
+            if self.state.logged_in && self.state.login_complete {
+                consider(Duration::from_secs(30).saturating_sub(self.last_ping_at.elapsed()));
+            }
+            if let Some(d) = next {
+                if d.is_zero() {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(d);
+                }
+            }
+        }
     }
 }
 

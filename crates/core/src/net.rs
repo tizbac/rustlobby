@@ -97,12 +97,50 @@ pub struct LobbyClient {
     cmd_tx: Option<Sender<ClientCommand>>,
     thread: Option<thread::JoinHandle<()>>,
     connected: Arc<AtomicBool>,
+    /// Optional callback used to wake an idle event loop when network
+    /// traffic arrives (egui's `Context::request_repaint`).
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// StartTLS command to negotiate before login; `None` disables TLS.
     starttls: Option<String>,
 }
 
+/// Channel sender that notifies the UI event loop after enqueuing an event.
+#[derive(Clone)]
+struct EventSink {
+    tx: Sender<NetEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl EventSink {
+    fn send(&self, ev: NetEvent) -> Result<(), crossbeam_channel::SendError<NetEvent>> {
+        let result = self.tx.send(ev);
+        if result.is_ok() {
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+        }
+        result
+    }
+}
+
 impl LobbyClient {
     pub fn new(protocol: Arc<dyn LobbyProtocol>) -> Self {
+        Self::new_with_optional_wake(protocol, None)
+    }
+
+    /// Construct a client whose background thread wakes the given callback
+    /// whenever it enqueues a network event.
+    pub fn new_with_wake(
+        protocol: Arc<dyn LobbyProtocol>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self::new_with_optional_wake(protocol, Some(wake))
+    }
+
+    fn new_with_optional_wake(
+        protocol: Arc<dyn LobbyProtocol>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         let (events_tx, events_rx) = unbounded();
         Self {
             protocol,
@@ -111,6 +149,7 @@ impl LobbyClient {
             cmd_tx: None,
             thread: None,
             connected: Arc::new(AtomicBool::new(false)),
+            wake,
             starttls: Some("STLS".into()),
         }
     }
@@ -153,7 +192,10 @@ impl LobbyClient {
         while self.events_rx.try_recv().is_ok() {}
         let (cmd_tx, cmd_rx) = unbounded::<ClientCommand>();
         self.cmd_tx = Some(cmd_tx);
-        let events_tx = self.events_tx.clone();
+        let events = EventSink {
+            tx: self.events_tx.clone(),
+            wake: self.wake.clone(),
+        };
         let protocol = self.protocol.clone();
         let connected = self.connected.clone();
         let starttls = self.starttls.clone();
@@ -166,7 +208,7 @@ impl LobbyClient {
                     port,
                     initial,
                     protocol,
-                    events_tx,
+                    events,
                     cmd_rx,
                     connected,
                     starttls,
@@ -189,6 +231,9 @@ impl LobbyClient {
             .as_ref()
             .ok_or_else(|| "not connected".to_string())?;
         let _ = self.events_tx.send(NetEvent::Outgoing(cmd.clone()));
+        if let Some(wake) = &self.wake {
+            wake();
+        }
         tx.send(cmd).map_err(|_| "connection closed".to_string())
     }
 
@@ -376,7 +421,7 @@ fn network_thread(
     port: u16,
     initial: Vec<ClientCommand>,
     protocol: Arc<dyn LobbyProtocol>,
-    events: Sender<NetEvent>,
+    events: EventSink,
     cmd_rx: Receiver<ClientCommand>,
     connected: Arc<AtomicBool>,
     starttls: Option<String>,
@@ -705,6 +750,12 @@ mod wasm {
                 active: Arc::new(AtomicBool::new(false)),
                 starttls: Some("STLS".into()),
             }
+        }
+        pub fn new_with_wake(
+            protocol: Arc<dyn LobbyProtocol>,
+            _wake: Arc<dyn Fn() + Send + Sync>,
+        ) -> Self {
+            Self::new(protocol)
         }
         pub fn protocol(&self) -> Arc<dyn LobbyProtocol> {
             self.protocol.clone()
